@@ -51,9 +51,6 @@
  * ============================================================================
  */
 
-import { analyseStudentAnswer } from "./answerAnalyzer.js";
-import { diagnoseStudentSubmission } from "../diagnostics/teacherDiagnoser.js";
-
 import {
   verifyQuestionAcrossSubjects,
 } from "./subjectVerifierRouter.js";
@@ -1666,58 +1663,25 @@ function safeDiagnosticAnalysis(
   userWork,
   isAnswerCorrect
 ) {
-  try {
-    const analysis = analyseStudentAnswer(
-      userAnswer,
-      Array.isArray(rawAnswer)
-        ? rawAnswer.join(" • ")
-        : String(rawAnswer ?? ""),
-      question,
-      userWork,
-      { isAnswerCorrect }
-    );
-
-    const teacherDiagnosis = diagnoseStudentSubmission({
-      studentAnswer: userAnswer,
-      userWork,
-      question,
-      expectedSolution: {
-        ans: rawAnswer,
-        steps: question?.steps,
-        why: question?.why,
-      },
-      isAnswerCorrect,
-    });
-
-    return {
-      ...analysis,
-      teacherDiagnosis: teacherDiagnosis ?? null,
-    };
-  } catch (error) {
-    console.warn(
-      "[Tixar Grader] Answer analysis failed:",
-      error
-    );
-
-    return {
-      understanding: {
-        score: null,
-        level: "unknown",
-      },
-      diagnosis: {
-        type: "analysis_unavailable",
-        severity: "unknown",
-      },
-      teacherDiagnosis: null,
-      misconceptions: [],
-      concepts: {
-        missing: [],
-      },
-      contradictions: [],
-      diagnosticConfidence: 0,
-      error: error?.message || String(error),
-    };
-  }
+  // Phase 2B.2: grader.js performs evaluation ONLY.
+  // Authoritative diagnosis is owned exclusively by DiagnosticEngine.diagnose() in SubmitAnswerUseCase.
+  return {
+    understanding: {
+      score: null,
+      level: "not_evaluated",
+    },
+    diagnosis: {
+      type: isAnswerCorrect ? "correct" : "pending_diagnosis",
+      severity: "none",
+    },
+    teacherDiagnosis: null,
+    misconceptions: [],
+    concepts: {
+      missing: [],
+    },
+    contradictions: [],
+    diagnosticConfidence: 0,
+  };
 }
 
 // ============================================================================

@@ -1,58 +1,80 @@
 import { db } from "../db/db";
 import { calculateNextReview, convertToQualityRating } from "../utils/spacedRepetition";
-import { saveSpacedReview as apiSaveSpacedReview, fetchSpacedReviews } from "../api";
+import { fetchSpacedReviews } from "../api";
 import { networkService } from "../services/networkService";
 import { getActiveUserId } from "../supabase";
+import { buildTopicKey } from "../infrastructure/persistence/topicKey.js";
+import { enqueueOutboxItem, outboxWorker } from "../infrastructure/sync/OutboxWorker.js";
 
 export const spacedRepo = {
   /**
    * Record a review attempt and update the scheduled next review date.
-   * Writes to IndexedDB first, then syncs to Supabase.
-   *
-   * @param {string} topicId   - The topic title (used as local key)
-   * @param {boolean} isCorrect
-   * @param {string} confidence - "low" | "medium" | "high"
-   * @param {{ sid: string, cid: string, userId?: string }} meta - needed for Supabase sync
+   * Writes to IndexedDB first, then enqueues durable user-scoped outbox delivery.
    */
   async updateReviewSchedule(topicId, isCorrect, confidence = "medium", meta = {}) {
     try {
       const { sid, cid, userId } = meta;
       const uid = userId || getActiveUserId();
+      const topicKey = buildTopicKey(sid, cid, topicId);
+      const nowIso = new Date().toISOString();
 
-      const existing = await db.spaced_reviews.get([uid, topicId]).catch(() => null);
+      const targetDb = meta._db || db;
+      const existing = await targetDb.spaced_reviews.get([uid, topicId]).catch(() => null);
 
       const quality = convertToQualityRating(isCorrect, confidence);
       const nextData = calculateNextReview(quality, existing);
+      const isAuthenticated = Boolean(uid && uid !== "anonymous");
 
-      // 1. Write to IndexedDB scoped strictly to user_id
-      await db.spaced_reviews.put({
-        user_id: uid,
-        topic_id: topicId,
-        ...nextData,
-        updated_at: new Date().toISOString(),
-      });
-
-      // 2. Sync to Supabase with visible status logging
-      if (sid && cid && networkService.isOnline) {
-        apiSaveSpacedReview({
-          sid,
-          cid,
-          topicTitle: topicId,
-          nextReviewAt: nextData.next_review_at,
-          intervalDays: nextData.interval_days,
-          easeFactor: nextData.ease_factor,
-          repetitions: nextData.repetitions,
-        })
-        .then((success) => {
-          if (success) {
-            console.log(`[Tixar Sync] Spaced review synced successfully for topic ${topicId}`);
-          } else {
-            console.warn(`[Tixar Sync] Spaced review sync returned false for topic ${topicId}`);
-          }
-        })
-        .catch((err) => {
-          console.error(`[Tixar Sync] Failed to sync spaced review for ${topicId}:`, err);
+      // Atomic IndexedDB transaction: spaced_reviews domain write + sync_outbox record
+      const persistAtomically = async () => {
+        await targetDb.spaced_reviews.put({
+          user_id: uid,
+          topic_id: topicId,
+          topic_key: topicKey || null,
+          subject_id: sid || null,
+          chapter_key: cid || null,
+          ...nextData,
+          client_updated_at: nowIso,
+          updated_at: nowIso,
         });
+
+        if (isAuthenticated && topicKey && targetDb?.sync_outbox) {
+          await enqueueOutboxItem(targetDb, {
+            idempotencyKey: `spaced_review_${uid}_${topicKey}_${nowIso}`,
+            userId: uid,
+            entityType: "spaced_review",
+            entityId: topicKey,
+            operation: "UPSERT",
+            createdAt: nowIso,
+            payload: {
+              user_id: uid,
+              topic_key: topicKey,
+              topic_title: topicId,
+              subject_id: sid || null,
+              chapter_key: cid || null,
+              next_review_at: nextData.next_review_at,
+              interval_days: nextData.interval_days,
+              ease_factor: nextData.ease_factor,
+              repetitions: nextData.repetitions,
+              last_reviewed_at: nowIso,
+              client_updated_at: nowIso,
+            },
+          });
+        }
+      };
+
+      if (targetDb?.sync_outbox && typeof targetDb.transaction === "function") {
+        await targetDb.transaction(
+          "rw",
+          [targetDb.spaced_reviews, targetDb.sync_outbox],
+          persistAtomically
+        );
+      } else {
+        await persistAtomically();
+      }
+
+      if (isAuthenticated && topicKey && networkService.isOnline && !meta._db) {
+        outboxWorker.flushForUser(uid).catch(() => {});
       }
 
       return nextData;

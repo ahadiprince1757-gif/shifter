@@ -5,24 +5,27 @@ const { createClient } = require('@supabase/supabase-js');
 const logger = require('./logger');
 const { validateEventsBatch } = require('./validators/telemetryValidator');
 const intelligenceService = require('./services/intelligenceService');
+const {
+  createCorsOptions,
+  requireAdminAuth,
+  createRateLimiter,
+} = require('./middleware/security');
 
 const app = express();
-// Configure CORS from the ALLOWED_ORIGINS environment variable (comma-separated list).
-// On Render set:  ALLOWED_ORIGINS=https://tixar-iota.vercel.app,http://localhost:5173
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || "")
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean);
 
-const corsOptions = {
-  origin: (origin, callback) => {
-    // Always allow all origins — educational curriculum and notes are public
-    callback(null, true);
-  },
-  credentials: true,
-};
-app.use(cors(corsOptions));
-app.use(express.json());
+// Trust exactly 1 proxy hop (Render reverse proxy) so req.ip reflects the real client IP
+// without allowing clients to spoof earlier X-Forwarded-For entries.
+app.set("trust proxy", 1);
+
+// Endpoint-specific rate limiters
+const adminLimiter = createRateLimiter({ windowMs: 60_000, max: 30, message: "Too many administrative requests." });
+const gradeLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: "Too many grading requests." });
+const eventsLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: "Too many learning-event batches." });
+const logsLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: "Too many log submissions." });
+const progressLimiter = createRateLimiter({ windowMs: 60_000, max: 120, message: "Too many progress updates." });
+
+app.use(cors(createCorsOptions()));
+app.use(express.json({ limit: "100kb" }));
 
 // Structured logging middleware
 app.use(logger.middleware());
@@ -121,18 +124,25 @@ app.get("/health", (req, res) => {
   res.status(200).json({ ok: true });
 });
 
-// Endpoint: Receive logs from frontend
-app.post("/api/logs", (req, res) => {
+// Endpoint: Receive logs from frontend (validated & rate-limited; pre-auth client diagnostics allowed)
+app.post("/api/logs", logsLimiter, (req, res) => {
   const { logs } = req.body || {};
-  if (Array.isArray(logs)) {
-    logs.forEach((log) => {
+  if (!Array.isArray(logs)) {
+    return res.status(400).json({ error: "logs array is required" });
+  }
+  if (logs.length > 20) {
+    return res.status(400).json({ error: "Maximum 20 log entries per request" });
+  }
+  logs.forEach((log) => {
+    if (log && typeof log === "object") {
       logger.debug("FRONTEND_LOG", {
-        ...log,
+        level: String(log.level || "info").slice(0, 20),
+        message: String(log.message || "").slice(0, 500),
         source: "frontend",
       });
-    });
-  }
-  res.status(204).send(); // No content response
+    }
+  });
+  return res.status(204).send();
 });
 
 // Canonical subject whitelist — the ONLY six subjects Tixar serves.
@@ -534,8 +544,12 @@ app.get("/api/content/:sid/:cid/:topic", async (req, res) => {
 });
 
 // Endpoint: Grade Answer
-app.post("/api/grade", async (req, res) => {
+// Public curriculum grading endpoint (does not access user-private records; rate-limited & schema-validated)
+app.post("/api/grade", gradeLimiter, async (req, res) => {
   const { sid, cid, topic, qId, answer } = req.body || {};
+  if (!sid || !cid || !topic || qId == null || typeof answer === "undefined") {
+    return res.status(400).json({ error: "sid, cid, topic, qId, and answer are required" });
+  }
   try {
     if (!CANONICAL_SUBJECT_IDS.has(sid)) {
       return res.status(404).json({ error: "Subject not recognized" });
@@ -746,10 +760,13 @@ app.post("/api/grade", async (req, res) => {
 
 // Endpoint: Batch insert learning events with idempotency & bulk resolution
 // /api/learning-events is primary (avoids browser privacy blockers on "/analytics/"); /api/analytics/events kept as alias.
-app.post(["/api/learning-events", "/api/analytics/events"], async (req, res) => {
+app.post(["/api/learning-events", "/api/analytics/events"], eventsLimiter, async (req, res) => {
   const { events } = req.body || {};
   if (!Array.isArray(events) || events.length === 0) {
     return res.status(400).json({ error: "events array is required" });
+  }
+  if (events.length > 100) {
+    return res.status(400).json({ error: "Maximum 100 events allowed per batch" });
   }
   try {
     const authUserId = await resolveUserId(req);
@@ -851,37 +868,71 @@ app.post(["/api/learning-events", "/api/analytics/events"], async (req, res) => 
       }
 
       const client_event_id = evt.client_event_id || evt.id || null;
+      const topic_key =
+        evt.topic_key ||
+        (sid && cid && topic
+          ? `${String(sid).trim().toLowerCase()}|${String(cid).trim().toLowerCase()}|${String(topic).trim().replace(/\s+/g, " ")}`
+          : null);
 
       rowsToInsert.push({
         topic_id,
+        topic_key,
+        subject_id: sid || null,
         event_type,
         user_id: authUserId, // Server is the sole authority on identity
         client_event_id,
+        metadata: evt.metadata && typeof evt.metadata === "object" ? evt.metadata : {},
         created_at: evt.created_at || new Date().toISOString(),
       });
     }
 
-    // 4. Batch upsert with ON CONFLICT (client_event_id) for retry safety
+    // 4. Batch upsert with idempotency (NEVER fall back to stripping client_event_id into non-idempotent insert!)
     let totalInserted = 0;
+    const acknowledgedIds = [];
+    let failedChunks = 0;
     if (rowsToInsert.length > 0) {
       const batchSize = 100;
       for (let i = 0; i < rowsToInsert.length; i += batchSize) {
         const chunk = rowsToInsert.slice(i, i + batchSize);
-        const { error: insertErr } = await supabase
+        let { error: insertErr } = await supabase
           .from("learning_events")
-          .upsert(chunk, { onConflict: "client_event_id", ignoreDuplicates: true });
+          .upsert(chunk, { onConflict: "user_id,client_event_id", ignoreDuplicates: true });
 
         if (insertErr) {
-          logger.warn("UPSERT_FALLBACK_TO_INSERT", { error: insertErr.message });
-          const fallbackRows = chunk.map(({ client_event_id, ...rest }) => rest);
-          const { error: fallbackErr } = await supabase.from("learning_events").insert(fallbackRows);
-          if (fallbackErr) {
-            logger.db("INSERT", "learning_events", "error", { error: fallbackErr.message });
-            continue;
-          }
+          // Compatibility fallback for legacy single-column client_event_id index (still idempotent!)
+          const retryRes = await supabase
+            .from("learning_events")
+            .upsert(chunk, { onConflict: "client_event_id", ignoreDuplicates: true });
+          insertErr = retryRes.error;
+        }
+
+        if (insertErr) {
+          failedChunks++;
+          logger.db("UPSERT", "learning_events", "error", { error: insertErr.message });
+          continue;
         }
         totalInserted += chunk.length;
+        for (const row of chunk) {
+          if (row.client_event_id) acknowledgedIds.push(row.client_event_id);
+        }
       }
+    }
+
+    const rejectedIds = rejectedEvents
+      .map((r) => r?.event?.client_event_id || r?.event?.id || null)
+      .filter(Boolean);
+
+    // Never return 200 OK if valid events were provided but ZERO persisted to storage!
+    if (rowsToInsert.length > 0 && acknowledgedIds.length === 0 && totalInserted === 0) {
+      return res.status(503).json({
+        error: "Telemetry persistence temporarily unavailable",
+        inserted: 0,
+        accepted: 0,
+        rejected: rejectedEvents.length,
+        acknowledgedIds: [],
+        rejectedIds,
+        failedChunks,
+      });
     }
 
     // 5. Telemetry Ingestion Observability Log
@@ -961,6 +1012,9 @@ app.post(["/api/learning-events", "/api/analytics/events"], async (req, res) => 
       accepted: validEvents.length,
       rejected: rejectedEvents.length,
       duplicatesSuppressed: duplicatesCount,
+      acknowledgedIds,
+      rejectedIds,
+      failedChunks,
     });
   } catch (err) {
     logger.error("ANALYTICS_EVENTS_SYNC", err);
@@ -1182,16 +1236,21 @@ app.get(["/api/learning-summary", "/api/analytics"], async (req, res) => {
   }
 });
 
-// Endpoint: Internal Intelligence & Telemetry Health Observability (Phase P0)
-app.get("/api/admin/intelligence-health", async (req, res) => {
+// Endpoint: Internal Intelligence & Telemetry Health Observability (Admin-Only)
+app.get(
+  "/api/admin/intelligence-health",
+  adminLimiter,
+  requireAdminAuth(() => app.locals.supabase || supabase),
+  async (req, res) => {
+  const activeSupabase = app.locals.supabase || supabase;
   try {
-    const { data: healthLogs } = await supabase
+    const { data: healthLogs } = await activeSupabase
       .from("telemetry_health_logs")
       .select("*")
       .order("recorded_at", { ascending: false })
       .limit(50);
 
-    const { data: decisions } = await supabase
+    const { data: decisions } = await activeSupabase
       .from("intelligence_decisions")
       .select("id, decision_type, action_type, engine_version, rule_version, created_at, supersedes_decision_id")
       .order("created_at", { ascending: false })
@@ -1228,18 +1287,25 @@ app.get("/api/admin/intelligence-health", async (req, res) => {
   }
 });
 
-// Fix: Map /logs to /api/logs so frontend logger doesn't 404
-app.post("/logs", (req, res) => {
+// Fix: Map /logs to /api/logs with same rate-limiting and payload validation
+app.post("/logs", logsLimiter, (req, res) => {
   const { logs } = req.body || {};
-  if (Array.isArray(logs)) {
-    logs.forEach((log) => {
+  if (!Array.isArray(logs)) {
+    return res.status(400).json({ error: "logs array is required" });
+  }
+  if (logs.length > 20) {
+    return res.status(400).json({ error: "Maximum 20 log entries per request" });
+  }
+  logs.forEach((log) => {
+    if (log && typeof log === "object") {
       logger.debug("FRONTEND_LOG", {
-        ...log,
+        level: String(log.level || "info").slice(0, 20),
+        message: String(log.message || "").slice(0, 500),
         source: "frontend",
       });
-    });
-  }
-  res.status(204).send();
+    }
+  });
+  return res.status(204).send();
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -1566,7 +1632,7 @@ app.get("/api/enrollments", async (req, res) => {
 });
 
 // POST /api/progress — save mastered topic + confidence level
-app.post("/api/progress", async (req, res) => {
+app.post("/api/progress", progressLimiter, async (req, res) => {
   try {
     const userId = await resolveUserId(req);
     if (!userId) return res.status(401).json({ error: "Unauthenticated" });
@@ -1718,6 +1784,29 @@ app.post('/api/achievements', async (req, res) => {
     res.status(500).json({ error: "Internal server error" });
   }
 });
+
+// Centralized safe error handler — never expose internal stack traces or DB secrets
+app.use((err, req, res, _next) => {
+  if (err?.code === "CORS_ORIGIN_REJECTED") {
+    return res.status(403).json({ error: "Origin not allowed" });
+  }
+  if (err?.type === "entity.too.large" || err?.status === 413) {
+    return res.status(413).json({ error: "Request payload too large" });
+  }
+  if (err instanceof SyntaxError && err.status === 400) {
+    return res.status(400).json({ error: "Malformed JSON request body" });
+  }
+  logger.error("UNHANDLED_EXPRESS_ERROR", err);
+  return res.status(500).json({ error: "Internal server error" });
+});
+
+app.locals.rateLimiters = {
+  adminLimiter,
+  gradeLimiter,
+  eventsLimiter,
+  logsLimiter,
+  progressLimiter,
+};
 
 module.exports = app;
 

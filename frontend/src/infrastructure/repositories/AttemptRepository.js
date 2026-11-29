@@ -12,6 +12,7 @@ import {
   DIAGNOSIS_OUTCOME_STATUS,
   validateSubmissionEntity,
 } from "../../domain/contracts/SubmissionEntity.js";
+import { buildTopicKey } from "../persistence/topicKey.js";
 
 export class AttemptRepository {
   constructor(database = db) {
@@ -121,31 +122,46 @@ export class AttemptRepository {
       }
     }
 
+    const resolvedUserId = metadata.userId || "anonymous";
+    const isAuthenticated = Boolean(resolvedUserId && resolvedUserId !== "anonymous");
+    const topicKey = buildTopicKey(metadata.subjectId, metadata.chapterId, metadata.topicId);
+    const skillId = diagnosis?.skill?.id || diagnosis?.diagnosis?.smallestSkill || null;
+
     const outboxRecord = {
       idempotency_key: `attempt_${submissionId}`,
+      user_id: resolvedUserId,
       entity_type: "attempt",
       entity_id: submissionId,
       operation: "CREATE",
       payload: {
         submission_id: submissionId,
-        user_id: metadata.userId || "anonymous",
+        user_id: resolvedUserId,
         question_id: metadata.questionId || null,
+        question_key: String(metadata.questionId ?? ""),
         topic_id: metadata.topicId || null,
+        topic_key: topicKey || null,
+        subject_id: metadata.subjectId || null,
+        chapter_key: metadata.chapterId || null,
         user_answer: savedAnswer,
         user_work: savedWork,
         is_correct: isCorrect,
+        grade: attemptUpdates.grade,
         score: attemptUpdates.score,
         time_spent_seconds: metadata.timeSpentSeconds || 1,
+        skill_id: skillId,
+        diagnosis_status: diagnosisStatus,
         diagnosis: diagnosis || null,
+        is_repair_attempt: Boolean(metadata.isRepairing),
         client_timestamp: now,
       },
       status: "PENDING",
       attempt_count: 0,
       next_attempt_at: now,
+      last_error: null,
       created_at: now,
     };
 
-    // If IndexedDB is available, perform atomic transaction
+    // If IndexedDB is available, perform atomic transaction (only enqueue outbox for authenticated users)
     if (this.db?.local_attempts && this.db?.sync_outbox && typeof this.db.transaction === "function") {
       await this.db.transaction("rw", [this.db.local_attempts, this.db.sync_outbox], async () => {
         await this.db.local_attempts
@@ -153,14 +169,23 @@ export class AttemptRepository {
           .equals(submissionId)
           .modify(attemptUpdates);
 
-        // Put to sync_outbox with unique idempotency_key
-        await this.db.sync_outbox.put(outboxRecord);
+        if (isAuthenticated) {
+          // Put to sync_outbox with unique idempotency_key
+          await this.db.sync_outbox.put(outboxRecord);
+        }
       });
+
+      // Trigger non-blocking background flush when online in browser
+      if (isAuthenticated && typeof window !== "undefined" && navigator?.onLine) {
+        import("../sync/OutboxWorker.js")
+          .then(({ outboxWorker }) => outboxWorker.flushForUser(resolvedUserId))
+          .catch(() => {});
+      }
     }
 
     return {
       attemptUpdates,
-      outboxRecord,
+      outboxRecord: isAuthenticated ? outboxRecord : null,
     };
   }
 

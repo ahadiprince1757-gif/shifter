@@ -1,10 +1,10 @@
 import { db } from "../db/db";
 import { curriculumRepo } from "../repository/curriculumRepo";
 import { topicRepo } from "../repository/topicRepo";
-import { progressRepo } from "../repository/progressRepo";
-import { mistakeRepo } from "../repository/mistakeRepo";
-import { fetchCurriculum, fetchTopicContent, saveProgress } from "../api";
+import { fetchCurriculum, fetchTopicContent } from "../api";
 import { networkService } from "../services/networkService";
+import { getActiveUserId } from "../supabase";
+import { outboxWorker } from "../infrastructure/sync/OutboxWorker.js";
 import staticCurriculum from "../data/curriculum.json";
 import { getBundledTopic, seedBundledTopics } from "../data/contentLoader";
 
@@ -85,15 +85,15 @@ class SyncEngine {
 
     if (!networkService.isOnline) return;
 
-    // Staleness guard: skip redundant sync if curriculum is fresh (<5 min) and no pending local changes
+    // Staleness guard: NEVER skip syncAll if pending user-scoped outbox or legacy queue items exist (P0-4 fix)
     if (!force) {
       try {
-        const meta = await db.sync_metadata.get("curriculum");
-        if (meta?.last_synced_at && (Date.now() - meta.last_synced_at < minIntervalMs)) {
-          const allChanges = await db.change_log.toArray();
-          const hasPending = allChanges.some(change => !change.synced);
-          if (!hasPending) {
-            return; // Cache is fresh, skip network roundtrip
+        const activeUserId = getActiveUserId();
+        const hasPending = await outboxWorker.hasPendingWork(activeUserId);
+        if (!hasPending) {
+          const meta = await db.sync_metadata.get("curriculum");
+          if (meta?.last_synced_at && (Date.now() - meta.last_synced_at < minIntervalMs)) {
+            return; // Curriculum is fresh and zero pending delivery work exists
           }
         }
       } catch (e) {
@@ -104,7 +104,7 @@ class SyncEngine {
     this.isSyncing = true;
 
     try {
-      // 1. Process UP sync (local changes pushed to server)
+      // 1. Process UP sync (user-scoped outbox + safe legacy queue migration)
       await this.pushUpSync();
 
       // 2. Process DOWN sync (server changes pulled to local)
@@ -121,46 +121,22 @@ class SyncEngine {
   }
 
   async pushUpSync() {
-    // Flush any pending mistake operations (saved/resolved while offline)
-    await mistakeRepo.flushPendingSync().catch(() => {});
+    // 1. Safely migrate or quarantine legacy queue rows (Safeguard B: never guesses owner!)
+    await outboxWorker.migrateLegacyQueues().catch((err) => {
+      console.warn("[Sync] Legacy queue migration note:", err?.message || err);
+    });
 
-    // Get unsynced progress changes
-    const allChanges = await db.change_log.toArray();
-    const pendingChanges = allChanges.filter(change => !change.synced);
-    if (pendingChanges.length === 0) return;
+    // 2. Flush strictly the active authenticated user's sync_outbox entries
+    const activeUserId = getActiveUserId();
+    if (!activeUserId) return;
 
-    for (const change of pendingChanges) {
-      try {
-        if (change.type === "progress_update") {
-          const payload = change.payload || {};
-          const { sid, cid, topicId, completed, score, mastered, confidenceLevel } = payload;
-
-          // Only push to Supabase if we have enough context (sid, cid, topicId)
-          if (sid && cid && topicId) {
-            await saveProgress({
-              sid,
-              cid,
-              topicTitle: topicId,
-              completed: completed ?? false,
-              score: score ?? null,
-              mastered: mastered ?? false,
-              confidenceLevel: confidenceLevel ?? null,
-            });
-          }
-
-          // Mark as synced locally
-          await progressRepo.markSynced(change.entity_id);
-          await db.change_log.update(change.id, { synced: true });
-        }
-      } catch (err) {
-        if (isNetworkError(err)) {
-          console.warn(`[Sync] Push skipped (offline) for change ${change.id}`);
-          break; // Stop trying to push more if we're offline
-        }
-        console.error(`Failed to sync change ${change.id}`, err);
-        // We do not throw here to allow other items in the queue to process
+    await outboxWorker.flushForUser(activeUserId).catch((err) => {
+      if (isNetworkError(err)) {
+        console.debug("[Sync] Outbox flush deferred (offline).");
+      } else {
+        console.warn("[Sync] Outbox flush note:", err?.message || err);
       }
-    }
+    });
   }
 
   async pullDownSync() {

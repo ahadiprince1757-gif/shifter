@@ -1,6 +1,8 @@
 import Dexie from "dexie";
+import { attemptNonDestructiveRecovery, dbRecoveryState } from "./dbRecovery.js";
 
 export const db = new Dexie("ShifterLocalDB_v2");
+export { dbRecoveryState };
 
 db.version(10).stores({
   curriculum: "id, is_deleted",
@@ -93,40 +95,53 @@ db.version(21).stores({
   sync_outbox: "++id, &idempotency_key, entity_type, entity_id, operation, status, attempt_count, next_attempt_at, created_at",
 });
 
+// Version 22 (Phase 3C): Additive user-scoped sync_outbox indexes, quarantine store,
+// and local authoritative user_achievements store (non-destructive in-place upgrade)
+db.version(22).stores({
+  sync_outbox: "++id, &idempotency_key, user_id, [user_id+status], entity_type, entity_id, operation, status, attempt_count, next_attempt_at, created_at",
+  quarantined_sync_items: "++id, source_queue, user_id, reason, quarantined_at",
+  user_achievements: "[user_id+achievement_name], user_id, achievement_name, unlocked_at",
+});
+
 db.on("populate", () => {
   console.log("Database initialized for the first time.");
 });
 
-// Robust open with auto-recovery:
-// If ANY UpgradeError occurs (e.g. missing version in chain, primary key change on legacy client),
-// the safest path is to delete the local cache and start fresh.
-// All persistent progress is stored in Supabase — IndexedDB is a local performance cache only.
+// Non-destructive staged recovery:
+// Never silently delete ShifterLocalDB_v2 without first snapshotting recoverable
+// user/unsynced records and verifying restoration after reopen.
 db.open().catch(async (err) => {
   console.error("[Tixar DB] Failed to open local database:", err);
 
-  if (err?.name === "UpgradeError" || err?.name === "DatabaseClosedError") {
-    try {
-      console.warn("[Tixar DB] Upgrade conflict detected — resetting local cache and re-opening...");
-      await Dexie.delete("ShifterLocalDB_v2");
-      await db.open();
-      console.log("[Tixar DB] Successfully re-opened after reset.");
-    } catch (reopenErr) {
-      console.error("[Tixar DB] Re-open after reset failed:", reopenErr);
+  const outcome = await attemptNonDestructiveRecovery({
+    err,
+    db,
+    dbName: "ShifterLocalDB_v2",
+    deleteDatabase: (name) => Dexie.delete(name),
+    onRecovered: ({ preservedCount, restoredCount }) => {
+      console.log(
+        `[Tixar DB] Non-destructive recovery complete: restored ${restoredCount}/${preservedCount} records.`
+      );
       if (typeof window !== "undefined") {
         window.dispatchEvent(
-          new CustomEvent("tixar:db-error", {
-            detail: { name: reopenErr?.name, message: reopenErr?.message },
+          new CustomEvent("tixar:db-recovered", {
+            detail: { preservedCount, restoredCount },
           })
         );
       }
-    }
-    return;
-  }
+    },
+  });
 
-  if (typeof window !== "undefined") {
+  if (!outcome.recovered && typeof window !== "undefined") {
     window.dispatchEvent(
       new CustomEvent("tixar:db-error", {
-        detail: { name: err?.name, message: err?.message },
+        detail: {
+          name: err?.name,
+          message: dbRecoveryState.lastError || err?.message,
+          classification: outcome.classification,
+          hasBackup: Boolean(outcome.hasBackup),
+          preservedCount: outcome.preservedCount,
+        },
       })
     );
   }

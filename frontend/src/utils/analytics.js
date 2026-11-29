@@ -3,6 +3,7 @@ import { getScopedStorageKey } from "./userDataScope";
 
 const QUEUE_BASE_KEY = "tixar_learning_events";
 const MAX_QUEUE_SIZE = 5000;
+export const MAX_TELEMETRY_BATCH_SIZE = 100; // Matches backend /api/learning-events max batch limit (P1-3 fix)
 const DUP_WINDOW_MS = 2000; // 2-second deduplication window for identical event payloads
 const recentEventsCache = new Map();
 const activeSyncs = new Set();
@@ -288,15 +289,21 @@ export function recordEvent(sid, cid, topic, type, userId = null) {
 /**
  * Sync queued events to backend with identity validation & double-check safety
  */
-export async function triggerSync(targetUserId = null) {
-  const session = getActiveSession();
+export async function triggerSync(
+  targetUserId = null,
+  {
+    fetchFn = typeof fetch === "function" ? fetch : null,
+    getSessionFn = getActiveSession,
+  } = {}
+) {
+  const session = typeof getSessionFn === "function" ? getSessionFn() : null;
   const activeUserId = targetUserId || session?.user?.id || session?.user_id || null;
 
-  if (!activeUserId) return; // Do not push unauthenticated guest telemetry to server
-  if (activeSyncs.has(activeUserId)) return;
+  if (!activeUserId || typeof fetchFn !== "function") return { syncedCount: 0, remainingCount: 0 };
+  if (activeSyncs.has(activeUserId)) return { syncedCount: 0, alreadyRunning: true };
 
   const events = getQueuedEvents(activeUserId);
-  if (events.length === 0) return;
+  if (events.length === 0) return { syncedCount: 0, remainingCount: 0 };
 
   activeSyncs.add(activeUserId);
   const _analyticsBase = import.meta.env.PROD
@@ -309,10 +316,10 @@ export async function triggerSync(targetUserId = null) {
   const safeEvents = events.filter((e) => e.user_id === activeUserId);
   if (safeEvents.length === 0) {
     activeSyncs.delete(activeUserId);
-    return;
+    return { syncedCount: 0, remainingCount: 0 };
   }
 
-  const batchIds = new Set(safeEvents.map((e) => e.id));
+  let totalSynced = 0;
 
   try {
     const headers = {
@@ -322,34 +329,82 @@ export async function triggerSync(targetUserId = null) {
       headers["Authorization"] = `Bearer ${session.access_token}`;
     }
 
-    const res = await fetch(syncUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ events: safeEvents }),
-    });
-
-    if (res.ok) {
-      // Re-verify session identity before mutating local storage queue
-      const latestSession = getActiveSession();
-      const latestUserId = latestSession?.user?.id || latestSession?.user_id || null;
-
-      if (latestUserId !== activeUserId) {
-        console.warn(`[Telemetry] User changed during sync (${activeUserId} -> ${latestUserId}). Preserving queue.`);
-        return;
+    // Drain in chunks <= MAX_TELEMETRY_BATCH_SIZE (100) so large offline queues never deadlock on HTTP 400
+    for (let i = 0; i < safeEvents.length; i += MAX_TELEMETRY_BATCH_SIZE) {
+      // Re-verify session identity before each chunk
+      const preSession = typeof getSessionFn === "function" ? getSessionFn() : null;
+      const preUserId = preSession?.user?.id || preSession?.user_id || null;
+      if (preUserId !== activeUserId) {
+        console.warn(`[Telemetry] User changed during chunked sync (${activeUserId} -> ${preUserId}). Stopping.`);
+        break;
       }
 
-      console.log(`[Telemetry] Successfully synced ${safeEvents.length} events for user ${activeUserId}.`);
-      const currentEvents = getQueuedEvents(activeUserId);
-      const remainingEvents = currentEvents.filter((e) => !batchIds.has(e.id));
-      saveQueuedEvents(activeUserId, remainingEvents);
-    } else {
-      console.debug(`[Telemetry] Sync skipped or failed with status: ${res.status}`);
+      const chunk = safeEvents.slice(i, i + MAX_TELEMETRY_BATCH_SIZE);
+
+      const res = await fetchFn(syncUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ events: chunk }),
+      });
+
+      if (res.ok) {
+        const latestSession = typeof getSessionFn === "function" ? getSessionFn() : null;
+        const latestUserId = latestSession?.user?.id || latestSession?.user_id || null;
+
+        if (latestUserId !== activeUserId) {
+          console.warn(`[Telemetry] User changed during sync (${activeUserId} -> ${latestUserId}). Preserving queue.`);
+          break;
+        }
+
+        let body = null;
+        try {
+          if (typeof res.json === "function") {
+            body = await res.json();
+          }
+        } catch {
+          body = null;
+        }
+
+        // Condition F: On partial acknowledgment, remove ONLY explicitly acknowledged
+        // (and permanently schema-rejected) IDs — NEVER discard unacknowledged events!
+        let removableIds;
+        let wasPartialFailure = false;
+
+        if (body && Array.isArray(body.acknowledgedIds)) {
+          const ackSet = new Set(body.acknowledgedIds);
+          const rejSet = new Set(Array.isArray(body.rejectedIds) ? body.rejectedIds : []);
+          removableIds = new Set([...ackSet, ...rejSet]);
+          wasPartialFailure = removableIds.size < chunk.length;
+        } else {
+          removableIds = new Set(chunk.map((e) => e.client_event_id || e.id));
+        }
+
+        if (removableIds.size > 0) {
+          console.log(`[Telemetry] Synced ${removableIds.size}/${chunk.length} events for user ${activeUserId}.`);
+          const currentEvents = getQueuedEvents(activeUserId);
+          const remainingEvents = currentEvents.filter(
+            (e) => !removableIds.has(e.client_event_id || e.id) && !removableIds.has(e.id)
+          );
+          saveQueuedEvents(activeUserId, remainingEvents);
+          totalSynced += removableIds.size;
+        }
+
+        if (wasPartialFailure) {
+          console.warn("[Telemetry] Partial chunk acknowledgment — keeping unacknowledged events queued.");
+          break;
+        }
+      } else {
+        console.debug(`[Telemetry] Sync skipped or failed with status: ${res.status}`);
+        break; // Keep failed chunk and subsequent chunks queued
+      }
     }
   } catch (err) {
     console.debug("[Telemetry] Sync deferred (offline mode):", err.message);
   } finally {
     activeSyncs.delete(activeUserId);
   }
+
+  return { syncedCount: totalSynced, remainingCount: getQueuedEvents(activeUserId).length };
 }
 
 // Retry sync on reconnection

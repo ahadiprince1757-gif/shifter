@@ -45,6 +45,7 @@ export class SubmitAnswerUseCase {
    * @returns {Promise<Object>} Formatted feedback object for the UI
    */
   async execute({
+    submissionId = null,
     answer = "",
     work = "",
     question,
@@ -55,6 +56,7 @@ export class SubmitAnswerUseCase {
     qIdx = 0,
     timeSpentSeconds = 1,
     confidence = null,
+    isRepairing = false,
   }) {
     if (!question) {
       throw new Error("[SubmitAnswerUseCase] question is required");
@@ -64,6 +66,7 @@ export class SubmitAnswerUseCase {
 
     // ── STEP 1: CAPTURE SUBMISSION ENTITY ──
     const submission = createSubmissionEntity({
+      ...(submissionId ? { submissionId } : {}),
       userId,
       questionId,
       topicId,
@@ -112,29 +115,23 @@ export class SubmitAnswerUseCase {
     // Ensure question is attached to submission
     submission.question = question;
 
-    // ── STEP 4: DIAGNOSE COGNITIVE BREAKDOWN IF INCORRECT ──
-    let diagnosis = null;
+    // ── STEP 4: SINGLE AUTHORITATIVE DIAGNOSIS (CORRECT OR INCORRECT) ──
+    const diagnosis = this.diagnosticEngine.diagnose({
+      submission,
+      question,
+      evaluation,
+    });
+
     let repairPlan = null;
 
     if (!isCorrect) {
-      // Run domain diagnostic engine
-      diagnosis = this.diagnosticEngine.diagnose({
-        submission,
-        question,
-        evaluation,
-      });
-
-      // Also merge any existing rich step analysis from evaluateAnswer if available
-      if (rawRes?.teacherDiagnosis && !diagnosis.stepAnalysis && rawRes.teacherDiagnosis.stepAnalysis) {
-        diagnosis.stepAnalysis = rawRes.teacherDiagnosis.stepAnalysis;
-      }
-
       // ── STEP 5: BUILD TARGETED REPAIR PLAN ──
       try {
         repairPlan = buildRepairPlan({
           question,
           feedback: {
             ...rawRes,
+            submissionId: submission.submissionId,
             teacherDiagnosis: diagnosis,
             diagnosis,
           },
@@ -163,12 +160,16 @@ export class SubmitAnswerUseCase {
           answer,
           work,
           timeSpentSeconds,
+          isRepairing,
         }
       );
 
-      // Save mistake record if diagnosed
-      if (!isCorrect && diagnosis?.status === "diagnosed") {
+      // Single mistake creation authority: save mistake ONLY for diagnosed incorrect non-repair submissions
+      const isDiagnosed =
+        diagnosis?.state === "DIAGNOSED" || diagnosis?.status === "diagnosed";
+      if (!isCorrect && !isRepairing && isDiagnosed) {
         await this.mistakeRepo.saveMistake({
+          submissionId: submission.submissionId,
           userId,
           topicId,
           subjectId,

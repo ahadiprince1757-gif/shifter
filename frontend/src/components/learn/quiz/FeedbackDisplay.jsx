@@ -3,7 +3,6 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
 import TeacherFeedbackView from "./TeacherFeedbackView";
-import { diagnoseStudentSubmission } from "../../../diagnostics/teacherDiagnoser";
 import ReadingContainer from "../../layout/ReadingContainer";
 import FeedbackActions from "../../feedback/FeedbackActions";
 
@@ -601,22 +600,21 @@ function FeedbackDisplay({
   const teacherDiagnosis =
     feedback.analysis?.teacherDiagnosis ||
     feedback.teacherDiagnosis ||
-    diagnoseStudentSubmission({
+    feedback.diagnosis ||
+    {
+      status: isCorrect === true ? "correct" : "inconclusive",
+      state: isCorrect === true ? "CORRECT" : "INCONCLUSIVE",
+      correctness: isCorrect === true ? "correct" : "incorrect",
       studentAnswer,
       userWork: feedback.userWork || "",
-      question: feedback.originalQ || {
-        q: feedback.questionText || "",
-        steps,
-        ans: rawAnswer,
-        why,
-      },
-      expectedSolution: {
-        ans: rawAnswer,
-        steps,
-        why,
-      },
-      isAnswerCorrect: isCorrect === true,
-    });
+      whatYouDid: studentAnswer ? `You entered "${studentAnswer}".` : "No final answer was provided.",
+      whyThisIsWrong:
+        isCorrect === true
+          ? []
+          : ["Diagnostic details are unavailable for this submission."],
+      theRightWay: Array.isArray(steps) ? steps : [],
+      remember: why || "",
+    };
 
 
   // ================================================================

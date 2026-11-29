@@ -26,6 +26,7 @@ import { analyzeStudentSteps } from "../analyzers/stepAnalyzer.js";
 import { isKeyboardMash } from "../engine/inputClassifier.js";
 import { isUninterpretableInput } from "../engine/studentReasoningAnalyzer.js";
 import { SUBJECT_MISCONCEPTIONS } from "../knowledge/subjectMisconceptions.js";
+import { findKnownMisconception } from "../knowledge/misconceptionRegistry.js";
 import {
   normalizeQuantity,
   compareQuantities,
@@ -91,6 +92,7 @@ function fuzzyTokenMatch(targetWord, candidateTokens) {
 function observeSingleSource({
   sourceName,
   text,
+  hasUserWork = false,
   question,
   questionContract,
   expectedParts,
@@ -448,38 +450,149 @@ function observeSingleSource({
     }
   }
 
-  // Subject misconceptions check on this single source ONLY
-  const subjectKey = String(questionContract.subject || "").toLowerCase();
-  const misconceptionList =
-    SUBJECT_MISCONCEPTIONS[subjectKey] ||
-    Object.values(SUBJECT_MISCONCEPTIONS).flat();
+  // Subject misconceptions check on this single source ONLY (adapter over .matches() / .diagnose())
+  const subjectKey = String(questionContract.subject || "").toLowerCase().trim();
+  const misconceptionRules = Array.isArray(SUBJECT_MISCONCEPTIONS)
+    ? SUBJECT_MISCONCEPTIONS.filter(
+        (r) => !subjectKey || subjectKey === "general" || r.subject === subjectKey
+      )
+    : [];
 
-  for (const rule of misconceptionList) {
-    if (typeof rule.detect === "function") {
+  for (const rule of misconceptionRules) {
+    if (typeof rule.matches === "function" && typeof rule.diagnose === "function") {
       try {
-        const hit = rule.detect(trimmed, questionText, expectedAnswer);
-        if (hit) {
-          const obsId = nextId();
-          items.push(
-            createEvidenceItem({
-              id: obsId,
-              type: EVIDENCE_TYPES.CLAIM,
-              source: sourceName,
-              location: { source: sourceName },
-              status: EVIDENCE_STATUS.DIVERGENT,
-              provenance: EVIDENCE_PROVENANCE.INFERRED,
-              confidenceFactors: { exactMatch: 0, explicitLabel: 1, sourceQuality: 0.85 },
-              text: trimmed,
-              meaning: hit.explanation || rule.description || rule.name,
-              derivation: { from: [obsId], rule: `MISCONCEPTION_${rule.id || "RULE"}` },
-              metadata: { misconceptionId: rule.id, repair: hit.repair },
-            })
-          );
+        const ctx = {
+          studentInput: trimmed,
+          questionText,
+          expectedAnswer,
+          questionObj: question,
+        };
+        if (rule.matches(ctx)) {
+          const hit = rule.diagnose(ctx);
+          if (hit) {
+            const obsId = nextId();
+            items.push(
+              createEvidenceItem({
+                id: obsId,
+                type: EVIDENCE_TYPES.CLAIM,
+                source: sourceName,
+                location: { source: sourceName },
+                status: EVIDENCE_STATUS.AMBIGUOUS,
+                provenance: EVIDENCE_PROVENANCE.OBSERVED,
+                confidenceFactors: { exactMatch: 1, explicitLabel: 1, sourceQuality: 0.9 },
+                text: trimmed,
+                meaning: trimmed,
+              })
+            );
+
+            const infId = nextId();
+            const hasSubstantiveEvidence = trimmed.length >= 2 && !isKeyboardMash(trimmed);
+            items.push(
+              createEvidenceItem({
+                id: infId,
+                type: EVIDENCE_TYPES.CLAIM,
+                source: sourceName,
+                location: { source: sourceName },
+                status: EVIDENCE_STATUS.DIVERGENT,
+                provenance: EVIDENCE_PROVENANCE.INFERRED,
+                confidenceFactors: {
+                  exactMatch: hasSubstantiveEvidence ? 1 : 0,
+                  explicitLabel: 1,
+                  sourceQuality: 0.85,
+                  ambiguity: hasSubstantiveEvidence ? 0 : 0.7,
+                },
+                text: trimmed,
+                meaning: hit.whyThisIsWrong?.[0] || hit.whatYouDid || rule.name,
+                derivation: { from: [obsId], rule: `SUBJECT_MISCONCEPTION_${rule.id}` },
+                metadata: {
+                  misconceptionId: rule.id,
+                  misconceptionCode: hit.misconceptionCode || rule.code,
+                  ruleSubject: rule.subject,
+                  ruleTopic: rule.topic,
+                  whatYouDid: hit.whatYouDid,
+                  whyThisIsWrong: hit.whyThisIsWrong,
+                  theRightWay: hit.theRightWay,
+                  remember: hit.remember,
+                  repair: hit.repair,
+                },
+              })
+            );
+
+            relationships.push({
+              type: EVIDENCE_RELATION_TYPES.DERIVES_FROM,
+              from: infId,
+              to: obsId,
+              reason: `Matched cross-subject rule ${rule.id}`,
+            });
+          }
         }
       } catch {
         // Ignore single rule errors
       }
     }
+  }
+
+  // Registry misconception bridge (e.g. SPEED_AVERAGING_TRAP)
+  try {
+    const knownHit = findKnownMisconception({
+      studentAnswer: trimmed,
+      questionText,
+      expectedAnswer,
+    });
+    if (knownHit) {
+      const obsId = nextId();
+      items.push(
+        createEvidenceItem({
+          id: obsId,
+          type: EVIDENCE_TYPES.CLAIM,
+          source: sourceName,
+          location: { source: sourceName },
+          status: EVIDENCE_STATUS.AMBIGUOUS,
+          provenance: EVIDENCE_PROVENANCE.OBSERVED,
+          confidenceFactors: { exactMatch: 1, explicitLabel: 1, sourceQuality: 0.9 },
+          text: trimmed,
+          meaning: trimmed,
+        })
+      );
+      const infId = nextId();
+      const isBareNumericGuess =
+        sourceName === "studentAnswer" &&
+        !hasUserWork &&
+        normalizeQuantity(trimmed) !== null &&
+        !trimmed.includes("=");
+      items.push(
+        createEvidenceItem({
+          id: infId,
+          type: EVIDENCE_TYPES.CLAIM,
+          source: sourceName,
+          location: { source: sourceName },
+          status: EVIDENCE_STATUS.DIVERGENT,
+          provenance: EVIDENCE_PROVENANCE.INFERRED,
+          confidenceFactors: isBareNumericGuess
+            ? { exactMatch: 0, explicitLabel: 0, sourceQuality: 0.4, ambiguity: 0.75 }
+            : { exactMatch: 1, explicitLabel: 1, sourceQuality: 0.85 },
+          text: trimmed,
+          meaning: knownHit.whyThisIsWrong?.[0] || knownHit.whatYouDid || knownHit.errorType,
+          derivation: { from: [obsId], rule: `REGISTRY_${knownHit.errorType}` },
+          metadata: {
+            misconceptionId: knownHit.errorType,
+            misconceptionCode: knownHit.errorType,
+            whatYouDid: knownHit.whatYouDid,
+            whyThisIsWrong: knownHit.whyThisIsWrong,
+            theRightWay: knownHit.theRightWay,
+            remember: knownHit.remember,
+          },
+        })
+      );
+      relationships.push({
+        type: EVIDENCE_RELATION_TYPES.DERIVES_FROM,
+        from: infId,
+        to: obsId,
+        reason: `Matched misconception registry rule ${knownHit.errorType}`,
+      });
+    }
+  } catch {
+    // Ignore registry errors
   }
 
   // Weak lexical overlap fallback (NEVER marked VERIFIED — strictly WEAK_SUPPORT + INFERRED)
@@ -721,6 +834,7 @@ export function buildEvidenceBundle(submission = {}, questionOrEval = null, mayb
   const answerObs = observeSingleSource({
     sourceName: "studentAnswer",
     text: studentAnswer,
+    hasUserWork: Boolean(userWork),
     question,
     questionContract,
     expectedParts,

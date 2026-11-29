@@ -212,10 +212,13 @@ export class DiagnosticEngine {
 
     const repair = {
       skillId: smallestSkill,
-      ruleToRemember: question?.why || winnerStrategy?.remember || "",
+      ruleToRemember: question?.why || winner.remember || winnerStrategy?.remember || "",
       principle: question?.why || "",
       explanation: winner.explanation,
-      steps: authoredSteps.length > 0 ? authoredSteps : winnerStrategy?.theRightWay || [],
+      steps:
+        authoredSteps.length > 0
+          ? authoredSteps
+          : winner.theRightWay || winnerStrategy?.theRightWay || [],
     };
 
     const retest = {
@@ -297,7 +300,9 @@ export class DiagnosticEngine {
   // ── CANDIDATE BUILDERS ─────────────────────────────────────────────────────
 
   _buildStepOrUnitCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer) {
+    const isNumClass = winnerStrategy?.strategyId === "number_classification";
     const stepBroken =
+      !isNumClass &&
       winnerStrategy &&
       (winnerStrategy.evidenceStrength === EVIDENCE_STRENGTH.DIRECT ||
         winnerStrategy.errorType === "procedural" ||
@@ -351,26 +356,38 @@ export class DiagnosticEngine {
 
   _buildMisconceptionCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer) {
     // Explicitly EXCLUDE final_answer and unit items so Level 2 never collides with Level 1 or Level 4
+    // Enforce sufficient-evidence gate: low-confidence (< 0.55) or empty rule matches must NOT force a diagnosis
     const conceptualDivergent = evidenceBundle.divergent.filter(
       (i) =>
         i.type !== EVIDENCE_TYPES.FINAL_ANSWER &&
         i.type !== EVIDENCE_TYPES.UNIT &&
         i.metadata?.errorType !== "final_answer_error" &&
-        (i.type !== EVIDENCE_TYPES.QUANTITY || Boolean(i.subPart))
+        (i.type !== EVIDENCE_TYPES.QUANTITY || Boolean(i.subPart)) &&
+        (i.confidence ?? 0) >= 0.55 &&
+        String(i.text || "").trim().length > 0
     );
 
-    const hasStrategyMisconception = winnerStrategy && winnerStrategy.errorType === "misconception";
+    const hasStrategyMisconception =
+      winnerStrategy &&
+      (winnerStrategy.errorType === "misconception" ||
+        winnerStrategy.strategyId === "number_classification");
     if (conceptualDivergent.length === 0 && !hasStrategyMisconception) return null;
 
-    const evidenceIds = conceptualDivergent.map((i) => i.id);
+    let evidenceIds = conceptualDivergent.map((i) => i.id);
+    if (evidenceIds.length === 0 && hasStrategyMisconception && evidenceBundle.items.length > 0) {
+      evidenceIds = [evidenceBundle.items[0].id];
+    }
+
+    const firstMeta = conceptualDivergent[0]?.metadata || {};
     const brokenAt =
       winnerStrategy?.breakPoint?.brokenAt ||
-      conceptualDivergent[0]?.metadata?.misconceptionId ||
+      firstMeta.misconceptionId ||
       (conceptualDivergent[0]?.type === EVIDENCE_TYPES.CONTRADICTION ? "conceptual_contradiction" : "misconception");
 
     const explanation =
       winnerStrategy?.whyThisIsWrong?.[0] ||
       winnerStrategy?.breakPoint?.explanation ||
+      firstMeta.whyThisIsWrong?.[0] ||
       conceptualDivergent[0]?.meaning ||
       "Conceptual contradiction detected.";
 
@@ -384,6 +401,8 @@ export class DiagnosticEngine {
       specificity: 0.85,
       brokenAt,
       explanation,
+      theRightWay: firstMeta.theRightWay || winnerStrategy?.theRightWay || null,
+      remember: firstMeta.remember || winnerStrategy?.remember || "",
       preserveExactExplanation: true,
       evidenceIds,
       reason: {

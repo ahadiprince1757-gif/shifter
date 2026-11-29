@@ -10,10 +10,9 @@
  */
 
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import { evaluateAnswer } from "../utils/grader";
-import { mistakeRepo } from "../repository/mistakeRepo";
 import { spacedRepo } from "../repository/spacedRepo";
-import { saveProgress, saveAchievement } from "../api";
+import { progressRepo } from "../repository/progressRepo";
+import { achievementRepo } from "../repository/achievementRepo";
 import { getVerifiedQuestionWithOptions } from "../utils/mcqVerifier";
 import { recordErrorAndGetRecurrence } from "../utils/studentMemoryModel";
 import {
@@ -23,9 +22,9 @@ import {
 } from "../utils/repairInterventionSelector";
 import { buildWeaknessMap } from "../utils/weaknessMap";
 import { getTransferQuestion } from "../utils/transferQuestion";
-import { recordQuestionAttempt } from "../services/attemptService";
 import { recordLearningEvent, LEARNING_EVENTS } from "../utils/analytics";
 import { submitAnswerUseCase } from "../application/use-cases/SubmitAnswer.js";
+import { verifyRepairUseCase } from "../application/use-cases/VerifyRepair.js";
 
 export const SESSION_PHASES = {
   NOTES: 0,
@@ -155,7 +154,7 @@ export function useSessionLoop({
     [subject, chapter, topic]
   );
 
-  // ── 4. recordMistake ───────────────────────────────────────────────────────
+  // ── 4. recordMistake (Session UI state only; persistence owned by SubmitAnswerUseCase) ──
   const recordMistake = useCallback(
     (q, index, evalResult) => {
       setFailedQuestions((prev) => [
@@ -169,31 +168,8 @@ export function useSessionLoop({
           originalQ: q,
         },
       ]);
-
-      const resolvedSubjectId =
-        subject?.id ||
-        (typeof subject === "string" ? subject : null) ||
-        chapter?.subjectId ||
-        "general";
-      const resolvedChapterId =
-        chapter?.id ||
-        (typeof chapter === "string" ? chapter : null) ||
-        "general";
-
-      mistakeRepo
-        .saveMistake({
-          userId,
-          topicId: topic,
-          subjectId: resolvedSubjectId,
-          chapterId: resolvedChapterId,
-          questionIndex: index,
-          questionText: q.q || q.stem || "",
-          correctAnswer: evalResult.correctAnswer || "",
-          solution: evalResult.solution || "",
-        })
-        .catch(() => {});
     },
-    [userId, topic, subject, chapter]
+    []
   );
 
   // ── 5. executeRepair / runRetest ───────────────────────────────────────────
@@ -201,44 +177,41 @@ export function useSessionLoop({
     const q = questions[qIdx];
     if (!q) return;
 
-    // Use current repair plan or build fresh one
+    // Use authoritative repair plan from SubmitAnswerUseCase or build fresh one
     const plan = currentRepairPlan || createRepairPlan(q, answer, feedback);
-    const { probe, intervention } = selectRepairIntervention(plan, questions);
 
-    setActiveQuestion(probe);
-    setIsRepairing(true);
+    try {
+      const { probe } = selectRepairIntervention(plan, questions);
+      setCurrentRepairPlan(plan);
+      setActiveQuestion(probe);
+      setIsRepairing(true);
+    } catch (repairErr) {
+      // Inconclusive diagnosis or missing canonical skill: allow unverified retry
+      // without entering verified skill-repair mode or claiming skill resolution
+      console.warn(
+        "[useSessionLoop] Verified skill repair unavailable:",
+        repairErr?.code || repairErr?.message
+      );
+      setActiveQuestion(null);
+      setIsRepairing(false);
+    }
+
     setAnswer("");
     setWork("");
     setFeedback(null);
     setShowHint(false);
   }, [questions, qIdx, currentRepairPlan, createRepairPlan, answer, feedback]);
 
-  // ── 6. confirmRepair ───────────────────────────────────────────────────────
+  // ── 6. confirmRepair (Session UI state only; mistake transitions owned by VerifyRepairUseCase) ──
   const confirmRepair = useCallback(
-    (q) => {
-      const conceptTag = q.concept_tag || q.semanticSkill?.conceptId || `q_${qIdx}`;
+    (verification) => {
+      const conceptTag =
+        verification?.diagnosedSkillId ||
+        verification?.retestSkillId ||
+        `q_${qIdx}`;
       setRepairedConcepts((prev) => new Set([...prev, conceptTag]));
-
-      const resolvedSubjectId =
-        subject?.id ||
-        (typeof subject === "string" ? subject : null) ||
-        chapter?.subjectId ||
-        "general";
-      const resolvedChapterId =
-        chapter?.id ||
-        (typeof chapter === "string" ? chapter : null) ||
-        "general";
-
-      // Multi-state mistake transition: PROVISIONALLY_FIXED
-      mistakeRepo
-        .markProvisionallyFixed(topic, qIdx, {
-          subjectId: resolvedSubjectId,
-          chapterId: resolvedChapterId,
-          userId,
-        })
-        .catch(() => {});
     },
-    [qIdx, topic, subject, chapter, userId]
+    [qIdx]
   );
 
   // ── 7. scheduleReview ──────────────────────────────────────────────────────
@@ -261,19 +234,24 @@ export function useSessionLoop({
           content?.id ||
           (typeof topic === "number" || /^\d+$/.test(topic) ? parseInt(topic, 10) : null);
 
-        saveProgress({
-          sid: subject.id,
-          cid: chapter.id,
-          topicId: numericTopicId,
-          topicTitle: topic,
-          completed: true,
-          score,
-          mastered: failedQuestions.length === 0,
-          confidenceLevel: finalConfidence,
-        }).catch(() => {});
+        progressRepo
+          .saveProgress({
+            userId,
+            sid: subject.id,
+            cid: chapter.id,
+            topicId: topic,
+            numericTopicId,
+            completed: true,
+            score,
+            mastered: failedQuestions.length === 0,
+            confidenceLevel: finalConfidence,
+          })
+          .catch(() => {});
 
-        if (failedQuestions.length === 0 && topic) {
-          saveAchievement(`Mastered: ${topic}`).catch(() => {});
+        if (failedQuestions.length === 0 && topic && userId) {
+          achievementRepo
+            .unlockAchievement(`Mastered: ${topic}`, { userId })
+            .catch(() => {});
         }
       }
 
@@ -318,28 +296,59 @@ export function useSessionLoop({
           work,
           question: q,
           userId,
-          topicId: resolvedTopicId || topic,
-          subjectId: subject?.id,
-          chapterId: chapter?.id,
+          topicId: topic,
+          subjectId: subject?.id || (typeof subject === "string" ? subject : null) || chapter?.subjectId || "general",
+          chapterId: chapter?.id || (typeof chapter === "string" ? chapter : null) || "general",
           qIdx,
           timeSpentSeconds,
           confidence,
+          isRepairing,
         });
 
         const isCorrect = Boolean(feedbackRes.isCorrect);
         const isPartial = feedbackRes.grade === "partial" || feedbackRes.partialCredit === true;
         const attemptScore = isCorrect ? 100 : (isPartial ? 50 : 0);
 
-        // Record question attempt to Supabase public.question_attempts (non-blocking)
-        recordQuestionAttempt({
-          userId,
-          questionId: resolvedQuestionId,
-          topicId: resolvedTopicId,
-          userAnswer: answer,
-          isCorrect,
-          score: attemptScore,
-          timeSpentSeconds,
-        }).catch(() => {});
+        // Phase 2C: Authoritative repair verification on retest submissions
+        let repairVerificationResult = null;
+        let repairVerificationError = null;
+
+        if (isRepairing) {
+          try {
+            repairVerificationResult = await verifyRepairUseCase.execute({
+              repairPlan: currentRepairPlan,
+              retestQuestion: q,
+              originalDiagnosis: currentRepairPlan?.diagnosisObj || null,
+              studentAnswer: answer,
+              userWork: work,
+              userId,
+              topicId: topic,
+              originalQuestionIndex: qIdx,
+              retestSubmissionId: feedbackRes.submissionId,
+              transitionMode: "provisional",
+            });
+
+            if (repairVerificationResult?.isPassed) {
+              confirmRepair(repairVerificationResult.verification);
+            }
+          } catch (verifyErr) {
+            console.warn(
+              "[useSessionLoop] Repair verification rejected:",
+              verifyErr?.code,
+              verifyErr?.message
+            );
+            repairVerificationError = {
+              code: verifyErr?.code || "REPAIR_VERIFICATION_REJECTED",
+              message:
+                verifyErr?.message ||
+                "Repair verification failed skill identity invariant.",
+            };
+          }
+        }
+
+        const isVerifiedRepaired = Boolean(
+          isRepairing && repairVerificationResult?.isPassed
+        );
 
         // Record learning event to telemetry queue / Supabase public.learning_events (non-blocking)
         recordLearningEvent({
@@ -359,7 +368,10 @@ export function useSessionLoop({
           metadata: {
             qIdx,
             isPartial,
-            isRepaired: isRepairing,
+            isRepaired: isVerifiedRepaired,
+            verifiedSkillId:
+              repairVerificationResult?.verification?.diagnosedSkillId || null,
+            repairVerificationErrorCode: repairVerificationError?.code || null,
             confidence,
             questionText: q?.q || q?.stem || "",
           },
@@ -371,19 +383,20 @@ export function useSessionLoop({
           studentAnswer: answer,
           userAnswer: answer,
           confidence,
-          isRepaired: isRepairing,
+          isRepaired: isVerifiedRepaired,
+          repairVerification: repairVerificationResult?.verification || null,
+          repairVerificationError,
         });
         setGrading(false);
 
-        if (!isCorrect && !isPartial) {
-          if (!isRepairing) {
+        if (!isRepairing) {
+          if (!isCorrect && !isPartial) {
             usedIndicesRef.current.add(qIdx);
+            if (feedbackRes.repairPlan) {
+              setCurrentRepairPlan(feedbackRes.repairPlan);
+            }
             recordMistake(q, qIdx, feedbackRes);
-          }
-        } else if (isCorrect) {
-          if (isRepairing) {
-            confirmRepair(q);
-          } else {
+          } else if (isCorrect) {
             usedIndicesRef.current.add(qIdx);
           }
         }
@@ -401,7 +414,14 @@ export function useSessionLoop({
     diagnoseFailure,
     createRepairPlan,
     isRepairing,
+    currentRepairPlan,
     qIdx,
+    userId,
+    topic,
+    subject,
+    chapter,
+    content,
+    showHint,
     recordMistake,
     confirmRepair,
   ]);

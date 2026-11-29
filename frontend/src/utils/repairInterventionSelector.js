@@ -23,6 +23,15 @@
 
 import { getVerifiedQuestionWithOptions } from "./mcqVerifier.js";
 import { questionMutator } from "./questionMutator.js";
+import {
+  canonicalSkillId,
+  isValidCanonicalSkillId,
+  extractExplicitQuestionSkillId,
+  REPAIR_SKILL_MISMATCH,
+  MISSING_DIAGNOSED_SKILL,
+  MISSING_RETEST_SKILL,
+  INCONCLUSIVE_DIAGNOSIS_NO_REPAIR,
+} from "../domain/contracts/RepairVerificationContract.js";
 
 export const INTERVENTION_TYPES = Object.freeze({
   DIRECT_RETEST: "DIRECT_RETEST",
@@ -36,10 +45,11 @@ export const INTERVENTION_TYPES = Object.freeze({
 });
 
 /**
- * Extract canonical semantic skill identity from a question and topic context.
+ * Extract canonical semantic skill identity from canonical LearningDiagnosis (authoritative)
+ * or explicit question.skillId. NEVER fabricates a guessed skillId when absent.
  */
-export function extractSkillIdentity(question, { subject, chapter, topic } = {}) {
-  const subjectId = subject?.id || question?.subject_id || "general";
+export function extractSkillIdentity(question, { subject, chapter, topic, diagnosis = null } = {}) {
+  const subjectId = subject?.id || question?.subject_id || question?.subject || "general";
   const chapterId = chapter?.id || question?.chapter_id || "general";
   const topicId = topic || question?.topic || "general";
 
@@ -49,10 +59,17 @@ export function extractSkillIdentity(question, { subject, chapter, topic } = {})
     question?.topic ||
     topicId;
 
-  const skillId =
-    question?.skill_id ||
+  const rawAuthoritative =
+    diagnosis?.skill?.id ||
+    diagnosis?.diagnosis?.smallestSkill ||
     question?.skillId ||
-    `${subjectId}:${topicId}:${conceptId}`.toLowerCase().replace(/\s+/g, "_");
+    question?.skill_id ||
+    question?.skillContract?.skillId ||
+    null;
+
+  const skillId = isValidCanonicalSkillId(rawAuthoritative)
+    ? canonicalSkillId(rawAuthoritative)
+    : null;
 
   const subskillId =
     question?.subskill_id ||
@@ -72,6 +89,8 @@ export function extractSkillIdentity(question, { subject, chapter, topic } = {})
 
 /**
  * 1. Create a structured Repair Plan from a failed attempt.
+ * Authoritative skill identity comes from LearningDiagnosis.skill.id.
+ * Inconclusive diagnoses do NOT produce a verified skill-specific repair plan.
  */
 export function createRepairPlan({
   question,
@@ -81,12 +100,22 @@ export function createRepairPlan({
   chapter,
   topic,
 }) {
-  const semanticSkill = extractSkillIdentity(question, { subject, chapter, topic });
+  const canonicalDiagnosis =
+    feedback?.diagnosis || feedback?.canonicalDiagnosis || feedback?.teacherDiagnosis || null;
+  const diagnosisState = canonicalDiagnosis?.state || null;
+
+  const semanticSkill = extractSkillIdentity(question, {
+    subject,
+    chapter,
+    topic,
+    diagnosis: canonicalDiagnosis,
+  });
 
   // Classify failure
   const diagnosisType =
+    canonicalDiagnosis?.diagnosis?.category ||
     feedback?.analysis?.diagnosis?.type ||
-    feedback?.diagnosis?.type ||
+    (typeof feedback?.diagnosis === "object" ? feedback?.diagnosis?.type : null) ||
     classifyFailure(question, studentAnswer, feedback);
 
   // Determine repair rule and strategy
@@ -96,7 +125,17 @@ export function createRepairPlan({
     feedback
   );
 
+  const canVerifyRepair =
+    diagnosisState !== "INCONCLUSIVE" && isValidCanonicalSkillId(semanticSkill.skillId);
+
   return {
+    diagnosedSkillId: semanticSkill.skillId,
+    repairSkillId: semanticSkill.skillId,
+    skillId: semanticSkill.skillId,
+    diagnosisState,
+    diagnosisObj: canonicalDiagnosis,
+    originalSubmissionId: feedback?.submissionId || null,
+    canVerifyRepair,
     semanticSkill,
     diagnosis: diagnosisType,
     whatWentWrong,
@@ -114,13 +153,72 @@ export function createRepairPlan({
  * 2. Select the repair intervention probe and enforce the semantic invariant.
  */
 export function selectRepairIntervention(repairPlan, availableTopicQuestions = []) {
+  if (!repairPlan || typeof repairPlan !== "object") {
+    const err = new Error(`[${MISSING_DIAGNOSED_SKILL}] repairPlan is required.`);
+    err.code = MISSING_DIAGNOSED_SKILL;
+    throw err;
+  }
+
+  // Block INCONCLUSIVE diagnoses from verified skill-specific repair selection
+  const diagState =
+    repairPlan.diagnosisState ||
+    repairPlan.diagnosisObj?.state ||
+    (typeof repairPlan.diagnosis === "object" ? repairPlan.diagnosis?.state : null);
+
+  if (diagState === "INCONCLUSIVE") {
+    const err = new Error(
+      `[${INCONCLUSIVE_DIAGNOSIS_NO_REPAIR}] Cannot select verified skill repair for an INCONCLUSIVE diagnosis.`
+    );
+    err.code = INCONCLUSIVE_DIAGNOSIS_NO_REPAIR;
+    throw err;
+  }
+
   const { semanticSkill, originalQuestion, recommendedIntervention, repairStrategy } = repairPlan;
+
+  const rawAuthoritative =
+    repairPlan.diagnosisObj?.skill?.id ||
+    repairPlan.diagnosedSkillId ||
+    repairPlan.skillId ||
+    semanticSkill?.skillId ||
+    null;
+
+  if (!isValidCanonicalSkillId(rawAuthoritative)) {
+    const err = new Error(
+      `[${MISSING_DIAGNOSED_SKILL}] Repair plan is missing a valid canonical diagnosed skillId ('${rawAuthoritative || "empty"}').`
+    );
+    err.code = MISSING_DIAGNOSED_SKILL;
+    throw err;
+  }
+
+  const authoritativeSkillId = canonicalSkillId(rawAuthoritative);
+
+  // Enforce Repair Skill === Diagnosed Skill across all populated repairPlan skill fields
+  const planSkills = [
+    repairPlan.repairSkillId,
+    repairPlan.skillId,
+    repairPlan.diagnosedSkillId,
+    semanticSkill?.skillId,
+  ].filter((s) => s !== undefined && s !== null && String(s).trim() !== "");
+
+  for (const s of planSkills) {
+    if (!isValidCanonicalSkillId(s) || canonicalSkillId(s) !== authoritativeSkillId) {
+      const err = new Error(
+        `[${REPAIR_SKILL_MISMATCH}] Repair skill '${s}' does not match diagnosed skill '${authoritativeSkillId}'.`
+      );
+      err.code = REPAIR_SKILL_MISMATCH;
+      throw err;
+    }
+  }
 
   let probe = null;
   let chosenIntervention = recommendedIntervention || INTERVENTION_TYPES.DIRECT_RETEST;
 
   // ── 1. Search existing verified topic questions for an isomorphic probe ────
-  const candidateFromBank = findIsomorphicQuestion(originalQuestion, semanticSkill, availableTopicQuestions);
+  const candidateFromBank = findIsomorphicQuestion(
+    originalQuestion,
+    { ...semanticSkill, skillId: authoritativeSkillId },
+    availableTopicQuestions
+  );
   if (candidateFromBank) {
     probe = { ...candidateFromBank };
     chosenIntervention = INTERVENTION_TYPES.DIRECT_RETEST;
@@ -153,9 +251,9 @@ export function selectRepairIntervention(repairPlan, availableTopicQuestions = [
     const fallbackMutated = questionMutator.mutate(
       originalQuestion,
       { correctAnswer: repairPlan.correctAnswer },
-      semanticSkill.subjectId
+      semanticSkill?.subjectId
     );
-    if (fallbackMutated && fallbackMutated.q !== originalQuestion.q) {
+    if (fallbackMutated && fallbackMutated.q !== originalQuestion?.q) {
       probe = fallbackMutated;
       chosenIntervention = INTERVENTION_TYPES.DETERMINISTIC_PROBE;
     } else {
@@ -168,16 +266,42 @@ export function selectRepairIntervention(repairPlan, availableTopicQuestions = [
   // Enforce Verified Question shape
   const verifiedProbe = getVerifiedQuestionWithOptions(probe);
 
-  // Stamp Semantic Identity Invariant onto probe
-  verifiedProbe.semanticSkill = semanticSkill;
+  // Propagate authoritative skillId ONLY if the probe is derived from originalQuestion
+  // or already explicitly matches; NEVER silently overwrite a conflicting skillId!
+  const existingProbeSkill =
+    verifiedProbe?.skillId || verifiedProbe?.skill_id || null;
+
+  if (
+    existingProbeSkill &&
+    (!isValidCanonicalSkillId(existingProbeSkill) ||
+      canonicalSkillId(existingProbeSkill) !== authoritativeSkillId)
+  ) {
+    const err = new Error(
+      `[${REPAIR_SKILL_MISMATCH}] Selected repair probe skill '${existingProbeSkill}' does not match diagnosed skill '${authoritativeSkillId}'.`
+    );
+    err.code = REPAIR_SKILL_MISMATCH;
+    throw err;
+  }
+
+  if (!existingProbeSkill && !candidateFromBank) {
+    verifiedProbe.skillId = authoritativeSkillId;
+  }
+
+  verifiedProbe.semanticSkill = {
+    ...(semanticSkill || {}),
+    skillId: verifiedProbe.skillId || existingProbeSkill || null,
+  };
   verifiedProbe.intervention = chosenIntervention;
   verifiedProbe.repairStrategy = repairStrategy;
   verifiedProbe.is_repair_probe = true;
 
-  // Invariant verification check
+  // Hard invariant enforcement (blocks instead of only console.warn)
   const invariantCheck = verifySemanticSkillInvariant(repairPlan, verifiedProbe);
   if (!invariantCheck.valid) {
-    console.warn("[RepairSelector] Semantic invariant violated:", invariantCheck.reason);
+    const code = invariantCheck.code || REPAIR_SKILL_MISMATCH;
+    const err = new Error(`[${code}] ${invariantCheck.reason}`);
+    err.code = code;
+    throw err;
   }
 
   return {
@@ -191,16 +315,39 @@ export function selectRepairIntervention(repairPlan, availableTopicQuestions = [
  * Verify semantic invariant: diagnosed skill == retest skill.
  */
 export function verifySemanticSkillInvariant(repairPlan, probeQuestion) {
-  const planSkill = repairPlan?.semanticSkill?.skillId;
-  const probeSkill = probeQuestion?.semanticSkill?.skillId;
-
   if (repairPlan?.repairStrategy === "PREREQUISITE_REPAIR") {
     return { valid: true, declaredPrerequisite: true };
   }
 
-  if (planSkill && probeSkill && planSkill !== probeSkill) {
+  const rawPlanSkill =
+    repairPlan?.diagnosisObj?.skill?.id ||
+    repairPlan?.diagnosedSkillId ||
+    repairPlan?.skillId ||
+    repairPlan?.semanticSkill?.skillId ||
+    "";
+  const planSkill = isValidCanonicalSkillId(rawPlanSkill) ? canonicalSkillId(rawPlanSkill) : "";
+  const probeSkill = extractExplicitQuestionSkillId(probeQuestion);
+
+  if (!planSkill) {
     return {
       valid: false,
+      code: MISSING_DIAGNOSED_SKILL,
+      reason: "Repair plan is missing a valid diagnosed skillId.",
+    };
+  }
+
+  if (!probeSkill) {
+    return {
+      valid: false,
+      code: MISSING_RETEST_SKILL,
+      reason: `Probe question is missing an explicit skillId (expected '${planSkill}').`,
+    };
+  }
+
+  if (planSkill !== probeSkill) {
+    return {
+      valid: false,
+      code: REPAIR_SKILL_MISMATCH,
       reason: `Diagnosed skill (${planSkill}) does not match probe skill (${probeSkill}).`,
     };
   }
@@ -284,20 +431,28 @@ function determineStrategyAndRule(diagnosis, question, feedback) {
 }
 
 /**
- * Search available topic questions for an isomorphic question (same concept, different text).
+ * Search available topic questions for an isomorphic question
+ * strictly matching the explicit canonical skillId (never broad topic/concept fallback).
  */
 function findIsomorphicQuestion(originalQuestion, semanticSkill, questions) {
   if (!Array.isArray(questions) || questions.length <= 1) return null;
 
+  const targetSkillId = isValidCanonicalSkillId(semanticSkill?.skillId)
+    ? canonicalSkillId(semanticSkill.skillId)
+    : "";
+  if (!targetSkillId) return null;
+
   const originalStem = (originalQuestion?.q || originalQuestion?.stem || "").trim();
 
-  return questions.find((q) => {
-    const qStem = (q?.q || q?.stem || "").trim();
-    if (qStem === originalStem) return false;
+  return (
+    questions.find((q) => {
+      const qStem = (q?.q || q?.stem || "").trim();
+      if (qStem === originalStem) return false;
 
-    const qSkill = extractSkillIdentity(q, semanticSkill);
-    return qSkill.conceptId === semanticSkill.conceptId;
-  }) || null;
+      const candidateSkillId = extractExplicitQuestionSkillId(q);
+      return Boolean(candidateSkillId) && candidateSkillId === targetSkillId;
+    }) || null
+  );
 }
 
 /**

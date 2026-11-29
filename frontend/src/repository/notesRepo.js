@@ -1,37 +1,70 @@
 import { db } from "../db/db";
-import { saveNote as apiSaveNote, fetchNote as apiFetchNote } from "../api";
+import { fetchNote as apiFetchNote } from "../api";
 import { networkService } from "../services/networkService";
+import { buildTopicKey } from "../infrastructure/persistence/topicKey.js";
+import { enqueueOutboxItem, outboxWorker } from "../infrastructure/sync/OutboxWorker.js";
 
 export const notesRepo = {
   /**
    * Save or update personal notes for a topic.
-   * Writes to IndexedDB first, then syncs to Supabase.
-   *
-   * @param {string} topicId   - Topic title (local key)
-   * @param {string} noteText
-   * @param {{ sid: string, cid: string, userId?: string }} meta - needed for Supabase sync and user isolation
+   * Writes to IndexedDB first, then enqueues durable user-scoped outbox delivery.
    */
   async saveNote(topicId, noteText, meta = {}) {
     try {
       const { sid, cid, userId } = meta;
       const uid = userId || null;
+      const topicKey = buildTopicKey(sid, cid, topicId);
+      const nowIso = new Date().toISOString();
 
-      // 1. Write to IndexedDB (always, offline-first) using compound key [user_id+topic_id]
-      await db.user_notes.put({
-        user_id: uid,
-        topic_id: topicId,
-        note_text: noteText,
-        updated_at: new Date().toISOString(),
-      });
+      const targetDb = meta._db || db;
+      const isAuthenticated = Boolean(uid && uid !== "anonymous");
 
-      // 2. Sync to Supabase (fire-and-forget, requires auth + online)
-      if (sid && cid && networkService.isOnline) {
-        apiSaveNote({
-          sid,
-          cid,
-          topicTitle: topicId,
-          noteText,
-        }).catch(() => {}); // silently ignore if not logged in or offline
+      // Atomic IndexedDB transaction: user_notes domain write + sync_outbox record
+      const persistAtomically = async () => {
+        await targetDb.user_notes.put({
+          user_id: uid,
+          topic_id: topicId,
+          topic_key: topicKey || null,
+          subject_id: sid || null,
+          chapter_key: cid || null,
+          note_text: noteText,
+          client_updated_at: nowIso,
+          updated_at: nowIso,
+        });
+
+        if (isAuthenticated && topicKey && targetDb?.sync_outbox) {
+          await enqueueOutboxItem(targetDb, {
+            idempotencyKey: `user_note_${uid}_${topicKey}_${nowIso}`,
+            userId: uid,
+            entityType: "user_note",
+            entityId: topicKey,
+            operation: "UPSERT",
+            createdAt: nowIso,
+            payload: {
+              user_id: uid,
+              topic_key: topicKey,
+              topic_title: topicId,
+              subject_id: sid || null,
+              chapter_key: cid || null,
+              note_text: String(noteText ?? ""),
+              client_updated_at: nowIso,
+            },
+          });
+        }
+      };
+
+      if (targetDb?.sync_outbox && typeof targetDb.transaction === "function") {
+        await targetDb.transaction(
+          "rw",
+          [targetDb.user_notes, targetDb.sync_outbox],
+          persistAtomically
+        );
+      } else {
+        await persistAtomically();
+      }
+
+      if (isAuthenticated && topicKey && networkService.isOnline && !meta._db) {
+        outboxWorker.flushForUser(uid).catch(() => {});
       }
     } catch (err) {
       console.error("Failed to save note:", err);

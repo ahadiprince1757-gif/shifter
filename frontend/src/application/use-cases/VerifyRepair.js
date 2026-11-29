@@ -1,16 +1,43 @@
 /**
- * Verify Repair Use Case
+ * Verify Repair Use Case (Phase 2C — Authoritative Repair Verification)
  *
  * Verifies a student's answer to a targeted retest question.
  * Strictly enforces:
- * Diagnosed Skill ≡ Repair Skill ≡ Retest Skill
+ *   Diagnosed Skill ≡ Repair Skill ≡ Retest Skill
  *
- * If skills diverge, throws RETEST_SKILL_MISMATCH domain error.
+ * Structured errors thrown on violation:
+ * - INCONCLUSIVE_DIAGNOSIS_NO_REPAIR
+ * - MISSING_DIAGNOSED_SKILL
+ * - REPAIR_SKILL_MISMATCH
+ * - MISSING_RETEST_SKILL
+ * - RETEST_SKILL_MISMATCH
+ *
+ * Guarantees:
+ * - Incorrect retest NEVER resolves the mistake.
+ * - Mismatched skill NEVER resolves the mistake (even if answer is correct!).
+ * - Duplicate verification is idempotent (no duplicate lifecycle transitions).
+ * - Original diagnosis, skill_id, submission_id, and evidence_ids are NEVER overwritten.
  */
 
-import { validateRetestSkill, RETEST_SKILL_MISMATCH, createRepairVerification } from "../../domain/contracts/RepairVerificationContract.js";
+import {
+  validateRetestSkill,
+  createRepairVerification,
+  RETEST_SKILL_MISMATCH,
+  REPAIR_SKILL_MISMATCH,
+  MISSING_DIAGNOSED_SKILL,
+  MISSING_RETEST_SKILL,
+  INCONCLUSIVE_DIAGNOSIS_NO_REPAIR,
+} from "../../domain/contracts/RepairVerificationContract.js";
 import { evaluateAnswer } from "../../utils/grader.js";
 import { mistakeRepo } from "../../infrastructure/repositories/MistakeRepository.js";
+
+export {
+  RETEST_SKILL_MISMATCH,
+  REPAIR_SKILL_MISMATCH,
+  MISSING_DIAGNOSED_SKILL,
+  MISSING_RETEST_SKILL,
+  INCONCLUSIVE_DIAGNOSIS_NO_REPAIR,
+};
 
 export class VerifyRepairUseCase {
   constructor(mistakeRepository = mistakeRepo) {
@@ -18,54 +45,70 @@ export class VerifyRepairUseCase {
   }
 
   /**
-   * Executes repair verification on a retest attempt.
-   *
-   * @param {Object} params
-   * @param {Object} params.repairPlan - The active repair plan containing diagnosedSkillId
-   * @param {Object} params.retestQuestion - The retest question presented to the student
-   * @param {string} params.studentAnswer - The student's retest answer
-   * @param {string} params.userWork - Student's written retest working
-   * @param {string} params.userId - Current user id
-   * @param {string} params.topicId - Current topic id
-   * @param {number} params.originalQuestionIndex - Index of original failed question
-   * @returns {Object} Verification outcome
+   * Executes authoritative repair verification on a retest attempt.
    */
   async execute({
     repairPlan,
     retestQuestion,
+    originalDiagnosis = null,
     studentAnswer = "",
     userWork = "",
     userId = "anonymous",
     topicId = null,
     originalQuestionIndex = null,
+    retestSubmissionId = null,
+    transitionMode = "confirmed", // "provisional" | "confirmed"
   }) {
-    // ── 1. ENFORCE INVARIANT: DIAGNOSED SKILL === RETEST SKILL ──
-    validateRetestSkill(retestQuestion, repairPlan);
+    // ── 1. ENFORCE INVARIANT: DIAGNOSED SKILL === REPAIR SKILL === RETEST SKILL ──
+    validateRetestSkill(retestQuestion, repairPlan, originalDiagnosis);
 
-    // ── 2. EVALUATE RETEST ANSWER ──
+    // ── 2. EVALUATE RETEST ANSWER (EVALUATION ONLY) ──
     const evalResult = evaluateAnswer(studentAnswer, retestQuestion, userWork);
     const isPassed = Boolean(evalResult?.isCorrect);
 
     const verification = createRepairVerification({
       repairPlan,
       retestQuestion,
+      originalDiagnosis,
       isPassed,
       studentAnswer,
+      retestSubmissionId,
     });
 
-    // ── 3. IF PASSED, RESOLVE LOCAL & OUTBOX MISTAKE ──
+    // ── 3. TRANSITION MISTAKE ONLY IF VERIFIED & PASSED (PRESERVING ORIGINAL DIAGNOSIS) ──
+    let resolution = { resolved: false, deduplicated: false };
+
     if (isPassed && topicId !== null && originalQuestionIndex !== null) {
-      await this.mistakeRepo.resolveMistake({
-        userId,
-        topicId,
-        questionIndex: originalQuestionIndex,
-      }).catch(() => {});
+      try {
+        resolution = await this.mistakeRepo.resolveMistake({
+          userId,
+          topicId,
+          questionIndex: originalQuestionIndex,
+          verification,
+          repairQuestionId: verification.repairQuestionId,
+          retestQuestionId: verification.retestQuestionId,
+          retestSubmissionId,
+          transitionMode,
+        });
+      } catch (repoErr) {
+        if (
+          repoErr?.code === MISSING_DIAGNOSED_SKILL ||
+          repoErr?.code === REPAIR_SKILL_MISMATCH ||
+          repoErr?.code === RETEST_SKILL_MISMATCH ||
+          repoErr?.code === MISSING_RETEST_SKILL ||
+          repoErr?.code === INCONCLUSIVE_DIAGNOSIS_NO_REPAIR
+        ) {
+          throw repoErr;
+        }
+        resolution = { resolved: false, deduplicated: false };
+      }
     }
 
     return {
       isPassed,
       evalResult,
       verification,
+      resolution,
     };
   }
 }
