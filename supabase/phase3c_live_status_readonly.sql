@@ -16,11 +16,36 @@ SELECT jsonb_pretty(
   jsonb_build_object(
     'audit_timestamp_utc', now(),
 
-    -- 0. Live Database Roles, Table Owners & Direct Client Privileges (Phase 3D Writer-Role Reconciliation)
-    'database_roles_and_privileges', jsonb_build_object(
+-- 0. Live Database Roles, Version, Encoding, Crypto Extensions & Direct Client Privileges
+'database_roles_and_privileges', jsonb_build_object(
       'current_user', current_user,
       'session_user', session_user,
       'postgres_version', version(),
+      'server_version_num', current_setting('server_version_num'),
+      'server_encoding', current_setting('server_encoding'),
+      'installed_crypto_extensions', COALESCE((
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'extname', extname,
+            'extversion', extversion,
+            'schema', extnamespace::regnamespace::text
+          ) ORDER BY extname
+        )
+        FROM pg_extension
+        WHERE extname IN ('pgcrypto', 'uuid-ossp', 'pg_stat_statements')
+      ), '[]'::jsonb),
+      'available_sha256_functions', COALESCE((
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'schema', n.nspname,
+            'function_name', p.proname,
+            'arguments', pg_get_function_identity_arguments(p.oid)
+          ) ORDER BY n.nspname, p.proname
+        )
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.proname IN ('sha256', 'digest')
+      ), '[]'::jsonb),
       'current_user_flags', (
         SELECT jsonb_build_object(
           'rolsuper', rolsuper,
@@ -65,8 +90,8 @@ SELECT jsonb_pretty(
       ), '[]'::jsonb)
     ),
 
-    -- 1. Live Table Primary Keys & Data Types (Phase 3D Issue 5: Type-Safe Keyset Pagination)
-    'table_primary_keys', COALESCE((
+-- 1. Live Table Primary Keys & Data Types (Phase 3D Issue 5: Type-Safe Keyset Pagination)
+'table_primary_keys', COALESCE((
       SELECT jsonb_agg(
         jsonb_build_object(
           'table', t.relname,
@@ -89,8 +114,8 @@ SELECT jsonb_pretty(
         )
     ), '[]'::jsonb),
 
-    -- 2. RPC Definitions, Exact Arguments, Security Settings & Role Execute Privileges
-    'rpc_definitions_and_permissions', COALESCE((
+-- 2. RPC Definitions, Exact Arguments, Security Settings & Role Execute Privileges
+'rpc_definitions_and_permissions', COALESCE((
       SELECT jsonb_agg(
         jsonb_build_object(
           'function_name', p.proname,
@@ -114,8 +139,8 @@ SELECT jsonb_pretty(
         )
     ), '[]'::jsonb),
 
-    -- 3A. RLS Enabled Status across all 11 critical tables
-    'rls_enabled_tables', COALESCE((
+-- 3A. RLS Enabled Status across all 11 critical tables
+'rls_enabled_tables', COALESCE((
       SELECT jsonb_agg(
         jsonb_build_object(
           'table_name', relname,
@@ -131,8 +156,8 @@ SELECT jsonb_pretty(
         )
     ), '[]'::jsonb),
 
-    -- 3B. Active RLS Policies
-    'rls_policies', COALESCE((
+-- 3B. Active RLS Policies
+'rls_policies', COALESCE((
       SELECT jsonb_agg(
         jsonb_build_object(
           'table', tablename,
@@ -152,8 +177,8 @@ SELECT jsonb_pretty(
         )
     ), '[]'::jsonb),
 
-    -- 4A. Canonical UNIQUE Constraints
-    'unique_constraints', COALESCE((
+-- 4A. Canonical UNIQUE Constraints
+'unique_constraints', COALESCE((
       SELECT jsonb_agg(
         jsonb_build_object(
           'table', conrelid::regclass::text,
@@ -173,8 +198,8 @@ SELECT jsonb_pretty(
       )
     ), '[]'::jsonb),
 
-    -- 4B. Canonical Indexes
-    'canonical_indexes', COALESCE((
+-- 4B. Canonical Indexes
+'canonical_indexes', COALESCE((
       SELECT jsonb_agg(
         jsonb_build_object(
           'table', tablename,
@@ -187,8 +212,8 @@ SELECT jsonb_pretty(
         AND tablename IN ('question_attempts', 'user_mistakes', 'progress', 'spaced_reviews', 'user_notes', 'achievements')
     ), '[]'::jsonb),
 
-    -- 5A. Timestamp & Key Columns (Data Types, Nullability, Defaults)
-    'timestamp_and_key_columns', COALESCE((
+-- 5A. Timestamp & Key Columns (Data Types, Nullability, Defaults)
+'timestamp_and_key_columns', COALESCE((
       SELECT jsonb_agg(
         jsonb_build_object(
           'table', table_name,
@@ -204,8 +229,8 @@ SELECT jsonb_pretty(
         AND column_name IN ('id', 'updated_at', 'unlocked_at', 'client_updated_at', 'topic_key', 'topic_id')
     ), '[]'::jsonb),
 
-    -- 5B. Active Triggers & Trigger Function Definitions (verify direct `now()` vs `timezone('utc', now())`)
-    'active_triggers', COALESCE((
+-- 5B. Active Triggers & Trigger Function Definitions (verify direct `now()` vs `timezone('utc', now())`)
+'active_triggers', COALESCE((
       SELECT jsonb_agg(
         jsonb_build_object(
           'table', c.relname,
@@ -224,8 +249,8 @@ SELECT jsonb_pretty(
         AND c.relname IN ('question_attempts', 'user_mistakes', 'progress', 'spaced_reviews', 'user_notes', 'achievements')
     ), '[]'::jsonb),
 
-    -- 6A. Mistake Provenance Columns Present on public.user_mistakes
-    'mistake_provenance_columns', COALESCE((
+-- 6A. Mistake Provenance Columns Present on public.user_mistakes
+'mistake_provenance_columns', COALESCE((
       SELECT jsonb_agg(
         jsonb_build_object('column', column_name, 'data_type', data_type, 'is_nullable', is_nullable)
         ORDER BY column_name
@@ -243,8 +268,8 @@ SELECT jsonb_pretty(
         )
     ), '[]'::jsonb),
 
-    -- 6B. Existing Live Row Inventory (Zero PII — Aggregate Counts Only)
-    'existing_row_inventory', jsonb_build_object(
+-- 6B. Existing Live Row Inventory (Zero PII — Aggregate Counts Only)
+'existing_row_inventory', jsonb_build_object(
       'user_mistakes', (
         SELECT jsonb_build_object(
           'total_rows', COUNT(*),
