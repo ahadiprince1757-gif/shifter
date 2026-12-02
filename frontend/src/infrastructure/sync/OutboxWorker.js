@@ -653,7 +653,33 @@ export class OutboxWorker {
           skippedIds.add(item.id);
 
           try {
-            await transport.deliver(item);
+            const deliveryResult = await transport.deliver(item);
+
+            if (
+              item.entity_type === "attempt" &&
+              deliveryResult?.authority_status &&
+              this.db?.local_attempts
+            ) {
+              const subId = deliveryResult.submission_id || item.entity_id;
+              await this.db.local_attempts
+                .where("submission_id")
+                .equals(subId)
+                .modify({
+                  authority_status: deliveryResult.authority_status,
+                  server_is_correct: deliveryResult.server_is_correct,
+                  server_score: deliveryResult.server_score,
+                  is_correct:
+                    typeof deliveryResult.server_is_correct === "boolean"
+                      ? deliveryResult.server_is_correct
+                      : undefined,
+                  score:
+                    typeof deliveryResult.server_score === "number"
+                      ? deliveryResult.server_score
+                      : undefined,
+                  updated_at: new Date().toISOString(),
+                })
+                .catch(() => {});
+            }
 
             const deleted = await this._finalizeClaimedItem(item.id, async () => {
               await this.db.sync_outbox.delete(item.id);

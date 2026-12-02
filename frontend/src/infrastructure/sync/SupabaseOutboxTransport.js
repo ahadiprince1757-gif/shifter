@@ -13,8 +13,21 @@
  * - Transient network / 5xx errors -> thrown as retryable for exponential backoff.
  */
 
-import { supabase } from "../../supabase.js";
+import { supabase, getActiveSession } from "../../supabase.js";
 import { PERMANENT_ERROR_CODES } from "./OutboxWorker.js";
+
+function resolveApiBase() {
+  const env = typeof import.meta !== "undefined" && import.meta.env ? import.meta.env : {};
+  const rawBase = env.PROD
+    ? env.VITE_API_URL &&
+      !env.VITE_API_URL.includes("localhost") &&
+      !env.VITE_API_URL.includes("vercel.app") &&
+      env.VITE_API_URL.startsWith("http")
+      ? env.VITE_API_URL
+      : "https://shifter-i49i.onrender.com"
+    : env.VITE_API_URL || "http://localhost:3001";
+  return rawBase.replace(/\/$/, "") + "/api";
+}
 
 function toNumericOrNull(val) {
   if (typeof val === "number" && Number.isFinite(val)) return Math.trunc(val);
@@ -46,19 +59,20 @@ function classifySupabaseError(error) {
 }
 
 export class SupabaseOutboxTransport {
-  constructor(supabaseClient = supabase) {
+  constructor(supabaseClient = supabase, options = {}) {
     this.supabase = supabaseClient;
+    this.options = options || {};
   }
 
   async deliver(item) {
-    if (!this.supabase) {
-      throw new Error("Supabase client unavailable");
-    }
-
     const { entity_type: entityType, operation, payload = {}, user_id: userId } = item || {};
 
     if (entityType === "attempt" && operation === "CREATE") {
       return this._deliverAttempt(payload);
+    }
+
+    if (!this.supabase) {
+      throw new Error("Supabase client unavailable");
     }
 
     if (entityType === "mistake" && operation === "UPSERT_DIAGNOSED") {
@@ -91,7 +105,48 @@ export class SupabaseOutboxTransport {
     throw err;
   }
 
+  async _postAuthority(endpointPath, payload) {
+    const session = getActiveSession();
+    if (!session?.access_token || typeof fetch !== "function") {
+      return null;
+    }
+
+    const apiBase = this.options.apiBase || resolveApiBase();
+    const response = await fetch(`${apiBase}${endpointPath}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const err = new Error(body?.error || `HTTP ${response.status}`);
+      err.status = response.status;
+      err.code = body?.code || null;
+      if (response.status === 400 || response.status === 409 || response.status === 422) {
+        err.permanent = true;
+      }
+      throw err;
+    }
+
+    return body;
+  }
+
   async _deliverAttempt(payload) {
+    if (typeof this.options.submitAttemptAuthority === "function") {
+      return await this.options.submitAttemptAuthority(payload);
+    }
+
+    const authorityRes = await this._postAuthority("/authority/attempt", payload);
+    if (authorityRes) return authorityRes;
+
+    if (!this.supabase) {
+      throw new Error("Supabase client unavailable");
+    }
+
     const { data, error } = await this.supabase.rpc("record_immutable_attempt", {
       p_submission_id: payload.submission_id,
       p_question_key: String(payload.question_key ?? payload.question_id ?? ""),
@@ -118,6 +173,17 @@ export class SupabaseOutboxTransport {
   }
 
   async _deliverDiagnosedMistake(payload) {
+    if (typeof this.options.submitMistakeAuthority === "function") {
+      return await this.options.submitMistakeAuthority(payload);
+    }
+
+    const authorityRes = await this._postAuthority("/authority/mistake", payload);
+    if (authorityRes) return authorityRes;
+
+    if (!this.supabase) {
+      throw new Error("Supabase client unavailable");
+    }
+
     const { data, error } = await this.supabase.rpc("upsert_diagnosed_mistake", {
       p_topic_key: payload.topic_key,
       p_question_index: Number(payload.question_index ?? 0),
@@ -141,6 +207,34 @@ export class SupabaseOutboxTransport {
   }
 
   async _deliverVerifiedRepair(payload) {
+    if (typeof this.options.submitRepairAuthority === "function") {
+      const data = await this.options.submitRepairAuthority(payload);
+      if (data?.status === "NOT_FOUND") {
+        const depErr = new Error(
+          "MISTAKE_NOT_YET_SYNCED: waiting for diagnosed mistake before applying verification"
+        );
+        depErr.code = "MISTAKE_NOT_YET_SYNCED";
+        throw depErr;
+      }
+      return data || { status: "TRANSITIONED" };
+    }
+
+    const authorityRes = await this._postAuthority("/authority/verify-repair", payload);
+    if (authorityRes) {
+      if (authorityRes?.status === "NOT_FOUND") {
+        const depErr = new Error(
+          "MISTAKE_NOT_YET_SYNCED: waiting for diagnosed mistake before applying verification"
+        );
+        depErr.code = "MISTAKE_NOT_YET_SYNCED";
+        throw depErr;
+      }
+      return authorityRes;
+    }
+
+    if (!this.supabase) {
+      throw new Error("Supabase client unavailable");
+    }
+
     const { data, error } = await this.supabase.rpc("apply_verified_mistake_transition", {
       p_topic_key: payload.topic_key,
       p_question_index: Number(payload.question_index ?? 0),
@@ -169,6 +263,13 @@ export class SupabaseOutboxTransport {
   }
 
   async _deliverProgress(userId, payload) {
+    if (typeof this.options.submitMasteryAuthority === "function") {
+      return await this.options.submitMasteryAuthority(payload);
+    }
+
+    const authorityRes = await this._postAuthority("/authority/reconcile-mastery", payload);
+    if (authorityRes) return authorityRes;
+
     const row = {
       user_id: userId || payload.user_id,
       topic_key: payload.topic_key,
@@ -248,6 +349,13 @@ export class SupabaseOutboxTransport {
   }
 
   async _deliverAchievement(userId, payload) {
+    if (typeof this.options.submitAchievementAuthority === "function") {
+      return await this.options.submitAchievementAuthority(payload);
+    }
+
+    const authorityRes = await this._postAuthority("/authority/achievements", payload);
+    if (authorityRes) return authorityRes;
+
     const row = {
       user_id: userId || payload.user_id,
       achievement_name: String(payload.achievement_name || ""),

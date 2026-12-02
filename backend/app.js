@@ -5,8 +5,14 @@ const { createClient } = require('@supabase/supabase-js');
 const logger = require('./logger');
 const { validateEventsBatch } = require('./validators/telemetryValidator');
 const intelligenceService = require('./services/intelligenceService');
+const { gradeCanonicalQuestion } = require('./services/attemptAuthorityService');
+const { deriveAndPersistTopicMastery } = require('./services/masteryService');
+const { evaluateAndMintAchievements } = require('./services/achievementService');
+const { getCanonicalFrontendTopic } = require('./services/canonicalContentService');
+const { createAuthorityRouter } = require('./routes/authorityRoutes');
 const {
   createCorsOptions,
+  authenticateRequest,
   requireAdminAuth,
   createRateLimiter,
 } = require('./middleware/security');
@@ -692,71 +698,114 @@ app.post("/api/grade", gradeLimiter, async (req, res) => {
     return res.status(404).json({ error: "Question not found for grading" });
   }
 
-  // ── BACKEND SELF-VERIFICATION (Overrides corrupted DB answers) ───────────
-  const qText = String(question.q || "").toLowerCase();
-  let rawAns =
-    question.ans !== undefined && question.ans !== null
-      ? question.ans
-      : question.a || question.answer || question.Answer || question.sol || "";
-  const rectMatch =
-    qText.match(/(?:length|l)\s+(?:of|is|=)?\s*(\d+(?:\.\d+)?)\s*(?:units?|cm|m|km|mm|ft|in)?\s+(?:and|,)?\s+(?:width|w|breadth)\s+(?:of|is|=)?\s*(\d+(?:\.\d+)?)/i) ||
-    qText.match(/(?:width|w|breadth)\s+(?:of|is|=)?\s*(\d+(?:\.\d+)?)\s*(?:units?|cm|m|km|mm|ft|in)?\s+(?:and|,)?\s+(?:length|l)\s+(?:of|is|=)?\s*(\d+(?:\.\d+)?)/i);
-
-  if (rectMatch && /area/i.test(qText)) {
-    const a = parseFloat(rectMatch[1]);
-    const b = parseFloat(rectMatch[2]);
-    const calcArea = a * b;
-    rawAns = String(calcArea);
-  }
-
-  const correctAnswer = rawAns;
-    const normalize = (s) =>
-      String(s || "")
-        .toLowerCase()
-        .replace(/[\u2018\u2019\u201C\u201D]/g, "")
-        .replace(/[^a-z0-9\s]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-    const tokenize = (s) => normalize(s).split(" ").filter(Boolean);
-    const uAns = normalize(answer);
-
-    // Extract student number (e.g. "6 units" -> 6)
-    const studentNumMatch = uAns.match(/-?\d+(?:\.\d+)?/);
-    const studentNum = studentNumMatch ? parseFloat(studentNumMatch[0]) : null;
-
-    const targetNum = !isNaN(parseFloat(String(correctAnswer))) ? parseFloat(String(correctAnswer)) : null;
-
-    let isCorrect = false;
-
-    if (studentNum !== null && targetNum !== null && Math.abs(studentNum - targetNum) < 1e-5) {
-      isCorrect = true;
-    } else if (Array.isArray(correctAnswer)) {
-      isCorrect = correctAnswer.some((v) => normalize(v) === uAns);
-    } else {
-      isCorrect = normalize(correctAnswer) === uAns;
-    }
-
-    const mainCorrectAnswerStr = Array.isArray(correctAnswer)
-      ? correctAnswer.filter((c) => c !== undefined && c !== null && String(c).toLowerCase() !== "undefined").join(" • ")
-      : (correctAnswer !== undefined && correctAnswer !== null && String(correctAnswer).toLowerCase() !== "undefined")
-        ? String(correctAnswer)
-        : "";
-    logger.action("GRADE_ANSWER", "success", {
-      isCorrect,
-      questionIndex: qId,
-    });
-    res.json({
-      isCorrect,
-      correctAnswer: mainCorrectAnswerStr,
-      solution: question.sol || question.why || question.explain || "",
-      steps: Array.isArray(question.steps) ? question.steps : [],
-      mark: question.mark || "",
-    });
+  const graded = gradeCanonicalQuestion(question, answer);
+  logger.action("GRADE_ANSWER", "success", {
+    isCorrect: graded.isCorrect,
+    questionIndex: qId,
+  });
+  res.json({
+    isCorrect: graded.isCorrect,
+    correctAnswer: graded.correctAnswer,
+    solution: question.sol || question.why || question.explain || "",
+    steps: Array.isArray(question.steps) ? question.steps : [],
+    mark: question.mark || "",
+  });
   } catch (err) {
     logger.error("GRADE_ANSWER", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });
+
+/**
+ * Helper: Resolve a canonical question from Supabase or LOCAL_CONTENT_MAP.
+ */
+async function resolveCanonicalQuestion({ sid, cid, topic, qId }) {
+  if (!sid || !cid || !topic || qId == null) return null;
+  const activeSupabase = app.locals.supabase || supabase;
+  const rawKey = `${sid}|${cid}|${String(topic || "").toLowerCase().trim()}`;
+  const normKey = `${sid}|${cid}|${normalizeTopicKey(topic)}`;
+
+  if (activeSupabase && typeof activeSupabase.from === "function") {
+    try {
+      let { data: contentRow, error: contentErr } = await activeSupabase
+        .from("content_view")
+        .select("topic_id")
+        .eq("sid", sid)
+        .eq("cid", cid)
+        .eq("topic", topic)
+        .maybeSingle();
+
+      if (!contentRow && !contentErr) {
+        const altTopic = topic.includes("-")
+          ? topic.replace(/-/g, "—")
+          : topic.replace(/[\u2010-\u2015]/g, "-");
+        const altRes = await activeSupabase
+          .from("content_view")
+          .select("topic_id")
+          .eq("sid", sid)
+          .eq("cid", cid)
+          .eq("topic", altTopic)
+          .maybeSingle();
+        if (altRes.data) contentRow = altRes.data;
+      }
+
+      if (!contentErr && contentRow) {
+        const { data: quizData, error: quizErr } = await activeSupabase
+          .from("quizzes")
+          .select("id, questions (id, question, type, points, hint, explain, position, answers (answer_text, is_correct))")
+          .eq("topic_id", contentRow.topic_id)
+          .maybeSingle();
+
+        if (!quizErr && quizData?.questions) {
+          const sorted = quizData.questions.sort((a, b) => a.position - b.position);
+          if (sorted[qId]) {
+            const qObj = sorted[qId];
+            const answers = qObj.answers || [];
+            const correctAnswers = answers.filter((a) => a.is_correct).map((a) => a.answer_text);
+            const resolvedAns =
+              correctAnswers.length === 1
+                ? correctAnswers[0]
+                : correctAnswers.length > 1
+                ? correctAnswers
+                : answers[0]?.answer_text || "";
+            return {
+              id: qObj.id,
+              q: qObj.question,
+              ans: resolvedAns,
+              type: qObj.type || "text",
+            };
+          }
+        }
+      }
+    } catch (err) {
+      logger.warn("AUTHORITY_QUESTION_LOOKUP_WARN", { error: err.message });
+    }
+  }
+
+  const canonicalTopic = await getCanonicalFrontendTopic(sid, cid, topic);
+  const canonicalQs = canonicalTopic?.data?.qs || canonicalTopic?.qs;
+  if (Array.isArray(canonicalQs) && canonicalQs[qId]) {
+    return canonicalQs[qId];
+  }
+
+  const local = LOCAL_CONTENT_MAP.get(normKey) || LOCAL_CONTENT_MAP.get(rawKey);
+  if (local && Array.isArray(local.qs) && local.qs[qId]) {
+    return local.qs[qId];
+  }
+  return null;
+}
+
+// Authoritative Trust-Boundary Routes (Phases 2–4)
+app.use(
+  "/api/authority",
+  createAuthorityRouter({
+    getSupabase: () => app.locals.supabase || supabase,
+    resolveCanonicalQuestion,
+    gradeLimiter,
+    progressLimiter,
+    logger,
+  })
+);
 
 // Endpoint: Batch insert learning events with idempotency & bulk resolution
 // /api/learning-events is primary (avoids browser privacy blockers on "/analytics/"); /api/analytics/events kept as alias.
@@ -954,29 +1003,26 @@ app.post(["/api/learning-events", "/api/analytics/events"], eventsLimiter, async
     if (totalInserted > 0) {
       (async () => {
         try {
-          const { data: userEvents } = await supabase
-            .from("learning_events")
-            .select("id, client_event_id, topic_id, event_type, created_at, metadata")
+          // Phase 4: Intelligence decisions derive strictly from server-verified question_attempts
+          const { data: verifiedAttempts } = await supabase
+            .from("question_attempts")
+            .select("id, submission_id, topic_id, topic_key, is_correct, score, attempted_at")
             .eq("user_id", authUserId)
-            .order("created_at", { ascending: true });
+            .order("attempted_at", { ascending: true });
 
           const attempts = [];
-          if (userEvents) {
-            userEvents.forEach((e) => {
-              const isPass = e.event_type === "pass" || e.event_type === "question_correct";
-              const isFail = e.event_type === "fail" || e.event_type === "question_incorrect";
-              if (isPass || isFail) {
-                attempts.push({
-                  id: e.id,
-                  client_event_id: e.client_event_id || null,
-                  topic_id: e.topic_id,
-                  topic: e.metadata?.topicName || (e.topic_id ? `Topic #${e.topic_id}` : "General Mathematics"),
-                  correct: isPass,
-                  event_type: e.event_type,
-                  cognitive_level: e.metadata?.cognitiveLevel || null,
-                  created_at: e.created_at,
-                });
-              }
+          if (verifiedAttempts) {
+            verifiedAttempts.forEach((a) => {
+              attempts.push({
+                id: a.id,
+                client_event_id: a.submission_id || null,
+                topic_id: a.topic_id,
+                topic: a.topic_key || (a.topic_id ? `Topic #${a.topic_id}` : "General Mathematics"),
+                correct: Boolean(a.is_correct),
+                event_type: a.is_correct ? "question_correct" : "question_incorrect",
+                cognitive_level: null,
+                created_at: a.attempted_at,
+              });
             });
           }
 
@@ -1086,7 +1132,7 @@ app.get(["/api/learning-summary", "/api/analytics"], async (req, res) => {
       return null;
     };
 
-    // 1. Fetch user-specific learning events with full details
+    // 1. Fetch behavioral visits from learning_events + assessment evidence from server-verified question_attempts
     const { data: events, error: eventErr } = await supabase
       .from("learning_events")
       .select("id, client_event_id, topic_id, event_type, created_at, metadata")
@@ -1097,6 +1143,16 @@ app.get(["/api/learning-summary", "/api/analytics"], async (req, res) => {
       logger.db("SELECT", "learning_events", "error", { error: eventErr.message });
     }
 
+    const { data: verifiedAttempts, error: attemptsErr } = await supabase
+      .from("question_attempts")
+      .select("id, submission_id, topic_id, topic_key, is_correct, score, attempted_at")
+      .eq("user_id", userId)
+      .order("attempted_at", { ascending: true });
+
+    if (attemptsErr) {
+      logger.db("SELECT", "question_attempts", "error", { error: attemptsErr.message });
+    }
+
     const attempts = [];
     let totalVisits = 0;
     let correctCount = 0;
@@ -1105,47 +1161,38 @@ app.get(["/api/learning-summary", "/api/analytics"], async (req, res) => {
     if (events) {
       events.forEach((e) => {
         const isVisit = e.event_type === "visit" || e.event_type === "lesson_opened";
-        const isPass = e.event_type === "pass" || e.event_type === "question_correct";
-        const isFail = e.event_type === "fail" || e.event_type === "question_incorrect";
-
         const item = getTopicItem(e.topic_id, null);
+        if (item && isVisit) {
+          item.visit_count += 1;
+          totalVisits += 1;
+        }
+      });
+    }
+
+    if (verifiedAttempts) {
+      verifiedAttempts.forEach((a) => {
+        const isPass = a.is_correct === true;
+        const item = getTopicItem(a.topic_id, null);
         if (item) {
-          if (isVisit) {
-            item.visit_count += 1;
-            totalVisits += 1;
-          }
           if (isPass) {
             item.pass_count += 1;
             correctCount += 1;
-            attempts.push({
-              id: e.id,
-              client_event_id: e.client_event_id || null,
-              topic_id: e.topic_id,
-              topic: item.topic_title,
-              subject_id: item.subject_id,
-              chapter_id: item.chapter_id,
-              correct: true,
-              event_type: e.event_type,
-              cognitive_level: e.metadata?.cognitiveLevel || e.metadata?.cognitive_level || null,
-              created_at: e.created_at,
-            });
-          }
-          if (isFail) {
+          } else {
             item.fail_count += 1;
             incorrectCount += 1;
-            attempts.push({
-              id: e.id,
-              client_event_id: e.client_event_id || null,
-              topic_id: e.topic_id,
-              topic: item.topic_title,
-              subject_id: item.subject_id,
-              chapter_id: item.chapter_id,
-              correct: false,
-              event_type: e.event_type,
-              cognitive_level: e.metadata?.cognitiveLevel || e.metadata?.cognitive_level || null,
-              created_at: e.created_at,
-            });
           }
+          attempts.push({
+            id: a.id,
+            client_event_id: a.submission_id || null,
+            topic_id: a.topic_id,
+            topic: item.topic_title,
+            subject_id: item.subject_id,
+            chapter_id: item.chapter_id,
+            correct: isPass,
+            event_type: isPass ? "question_correct" : "question_incorrect",
+            cognitive_level: null,
+            created_at: a.attempted_at,
+          });
         }
       });
     }
@@ -1631,13 +1678,14 @@ app.get("/api/enrollments", async (req, res) => {
   }
 });
 
-// POST /api/progress — save mastered topic + confidence level
+// POST /api/progress — server-derived mastery reconciliation (Phase 4: ignores client mastered/score claims)
 app.post("/api/progress", progressLimiter, async (req, res) => {
   try {
-    const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    const activeSupabase = app.locals.supabase || supabase;
+    const { user } = await authenticateRequest(req, activeSupabase);
+    if (!user) return res.status(401).json({ error: "Unauthenticated" });
 
-    const { sid, cid, topicTitle, completed, score, mastered, confidenceLevel } = req.body || {};
+    const { sid, cid, topicTitle } = req.body || {};
     if (!sid || !cid || !topicTitle) {
       return res.status(400).json({ error: "sid, cid, topicTitle are required" });
     }
@@ -1645,30 +1693,17 @@ app.post("/api/progress", progressLimiter, async (req, res) => {
     const topicId = await resolveTopicId(sid, cid, topicTitle);
     if (!topicId) return res.status(404).json({ error: "Topic not found" });
 
-    const updateObj = {
-      user_id: userId,
-      topic_id: topicId,
-      updated_at: new Date().toISOString(),
-    };
-    if (completed != null) updateObj.completed = completed;
-    if (score != null) updateObj.score = score;
-    if (mastered != null) {
-      updateObj.mastered = mastered;
-      if (mastered) updateObj.mastered_at = new Date().toISOString();
-    }
-    if (confidenceLevel) updateObj.confidence_level = confidenceLevel;
+    const derived = await deriveAndPersistTopicMastery({
+      supabase: activeSupabase,
+      userId: user.id,
+      topicId,
+      subjectId: sid,
+      chapterKey: cid,
+      topicTitle,
+    });
 
-    const { error } = await supabase
-      .from("progress")
-      .upsert(updateObj, { onConflict: "user_id,topic_id", ignoreDuplicates: false });
-
-    if (error) {
-      logger.db("UPSERT", "progress", "error", { error: error.message });
-      return res.status(500).json({ error: "Failed to save progress" });
-    }
-
-    logger.action("PROGRESS_SAVED", "success", { userId, topicId, mastered });
-    res.json({ ok: true });
+    logger.action("PROGRESS_SAVED", "success", { userId: user.id, topicId, mastered: derived?.mastered });
+    res.json({ ok: true, progress: derived });
   } catch (err) {
     logger.error("PROGRESS_SAVE", err);
     res.status(500).json({ error: "Internal server error" });
@@ -1756,29 +1791,32 @@ app.get('/api/achievements', async (req, res) => {
   }
 });
 
-// POST /api/achievements — Unlock an achievement
+// POST /api/achievements — server-verified achievement minting (Phase 4: rejects unearned claims)
 app.post('/api/achievements', async (req, res) => {
   try {
-    const userId = await getUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    const activeSupabase = app.locals.supabase || supabase;
+    const { user } = await authenticateRequest(req, activeSupabase);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
 
     const { achievementName } = req.body || {};
     if (!achievementName) {
       return res.status(400).json({ error: "achievementName is required" });
     }
 
-    const { data, error } = await supabase
-      .from('achievements')
-      .insert([{ user_id: userId, achievement_name: achievementName }])
-      .select();
+    const result = await evaluateAndMintAchievements({
+      supabase: activeSupabase,
+      userId: user.id,
+    });
 
-    if (error) {
-      logger.db('INSERT', 'achievements', 'error', { error: error.message });
-      return res.status(500).json({ error: "Failed to unlock achievement" });
+    if (!result.earned.includes(achievementName)) {
+      return res.status(403).json({
+        error: `ACHIEVEMENT_NOT_EARNED: "${achievementName}" is not supported by server-verified evidence`,
+        code: "ACHIEVEMENT_NOT_EARNED",
+      });
     }
 
-    logger.action("ACHIEVEMENT_UNLOCKED", "success", { userId, achievementName });
-    res.json({ ok: true, achievement: data?.[0] });
+    logger.action("ACHIEVEMENT_UNLOCKED", "success", { userId: user.id, achievementName });
+    res.json({ ok: true, earned: result.earned, newlyMinted: result.newlyMinted });
   } catch (err) {
     logger.error("ACHIEVEMENT_POST", err);
     res.status(500).json({ error: "Internal server error" });

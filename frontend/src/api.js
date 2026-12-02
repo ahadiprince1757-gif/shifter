@@ -3,6 +3,7 @@ import { supabase, getActiveSession } from "./supabase.js";
 import { curriculumRepo } from "./repository/curriculumRepo.js";
 import { topicRepo } from "./repository/topicRepo.js";
 import { getBundledTopic } from "./data/contentLoader.js";
+import { circuitBreaker } from "./infrastructure/network/CircuitBreaker.js";
 
 // Base API URL — resolved at build time by Vite.
 //
@@ -53,45 +54,52 @@ export async function fetchTopicContent(sid, cid, topic) {
   const endpoint = `/api/content/${sid}/${cid}/${topic}`;
   const targetUrl = `${API_BASE}/content/${encodeURIComponent(sid)}/${encodeURIComponent(cid)}/${encodeURIComponent(topic)}`;
 
-  // Attempt up to 2 times (handles cold start wakeups on Render)
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const startTime = Date.now();
-    try {
-      const r = await fetch(targetUrl, {
-        headers: getAuthHeaders(),
-      });
-      const responseTime = Date.now() - startTime;
-
-      if (!r.ok) {
-        // Never retry client errors (e.g. 404 Not Found); only retry transient 5xx responses
-        if (r.status >= 500 && attempt === 1) {
-          console.debug(`[API] Remote content temporary error for ${topic} (Status: ${r.status}, retrying...).`);
-          await new Promise((res) => setTimeout(res, 800));
-          continue;
-        }
-        console.debug(`[API] Remote content unavailable for ${topic} (Status: ${r.status}). Using local bundle.`);
-        break;
-      }
-
-      const contentType = r.headers.get("content-type") || "";
-      if (!contentType.includes("application/json")) {
-        console.warn(`[API] Expected JSON for ${topic}, got: ${contentType}`);
-        break;
-      }
-
-      const data = await r.json();
-      if (data && (data.notes || (Array.isArray(data.qs) && data.qs.length > 0))) {
-        logger.api("GET", endpoint, r.status, {
-          responseTime,
-          subject: sid,
-          chapter: cid,
-          topic,
+  // Attempt up to 2 times when circuit allows (handles cold start wakeups on Render)
+  if (circuitBreaker.canAttempt()) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const startTime = Date.now();
+      try {
+        const r = await fetch(targetUrl, {
+          headers: getAuthHeaders(),
         });
-        return data;
-      }
-    } catch (err) {
-      if (attempt === 1) {
-        await new Promise((res) => setTimeout(res, 800));
+        const responseTime = Date.now() - startTime;
+
+        if (!r.ok) {
+          // Never trip or retry on 4xx client errors; only trip/retry on 5xx
+          if (r.status >= 500) {
+            circuitBreaker.recordFailure({ status: r.status, message: `HTTP ${r.status}` });
+            if (attempt === 1 && circuitBreaker.canAttempt()) {
+              console.debug(`[API] Remote content temporary error for ${topic} (Status: ${r.status}, retrying...).`);
+              await new Promise((res) => setTimeout(res, 800));
+              continue;
+            }
+          }
+          console.debug(`[API] Remote content unavailable for ${topic} (Status: ${r.status}). Using local bundle.`);
+          break;
+        }
+
+        const contentType = r.headers.get("content-type") || "";
+        if (!contentType.includes("application/json")) {
+          console.warn(`[API] Expected JSON for ${topic}, got: ${contentType}`);
+          break;
+        }
+
+        const data = await r.json();
+        circuitBreaker.recordSuccess();
+        if (data && (data.notes || (Array.isArray(data.qs) && data.qs.length > 0))) {
+          logger.api("GET", endpoint, r.status, {
+            responseTime,
+            subject: sid,
+            chapter: cid,
+            topic,
+          });
+          return data;
+        }
+      } catch (err) {
+        circuitBreaker.recordFailure(err);
+        if (attempt === 1 && circuitBreaker.canAttempt()) {
+          await new Promise((res) => setTimeout(res, 800));
+        }
       }
     }
   }
@@ -110,6 +118,13 @@ export async function fetchTopicContent(sid, cid, topic) {
 export async function gradeAnswer(payload) {
   const startTime = Date.now();
 
+  if (!circuitBreaker.canAttempt()) {
+    const err = new Error("CIRCUIT_OPEN: failing fast to provisional local grading");
+    err.code = "CIRCUIT_OPEN";
+    err.status = 503;
+    throw err;
+  }
+
   try {
     const r = await fetch(`${API_BASE}/grade`, {
       method: "POST",
@@ -127,8 +142,13 @@ export async function gradeAnswer(payload) {
         questionId: payload.qId,
         error: "Failed to grade answer",
       });
-      throw new Error("Failed to grade answer");
+      const err = new Error("Failed to grade answer");
+      err.status = r.status;
+      circuitBreaker.recordFailure(err);
+      throw err;
     }
+
+    circuitBreaker.recordSuccess();
 
     const result = await r.json();
     logger.api("POST", "/api/grade", r.status, {

@@ -1,16 +1,28 @@
-import { supabase, getActiveUserId } from "../supabase";
+import { getActiveUserId, getActiveSession } from "../supabase";
+
+const ASSESSMENT_EVENT_TYPES = new Set([
+  "question_answered",
+  "quiz_completed",
+  "repair_verified",
+  "topic_mastered",
+]);
+
+function resolveEventsEndpoint() {
+  const env = typeof import.meta !== "undefined" && import.meta.env ? import.meta.env : {};
+  const rawBase = env.PROD
+    ? env.VITE_API_URL &&
+      !env.VITE_API_URL.includes("localhost") &&
+      !env.VITE_API_URL.includes("vercel.app") &&
+      env.VITE_API_URL.startsWith("http")
+      ? env.VITE_API_URL
+      : "https://shifter-i49i.onrender.com"
+    : env.VITE_API_URL || "http://localhost:3001";
+  return rawBase.replace(/\/$/, "") + "/api/learning-events";
+}
 
 /**
- * Log a student behavioral learning event to Supabase.
- *
- * @param {Object} params
- * @param {string} [params.userId]
- * @param {string} params.eventType - lesson_started, lesson_completed, question_answered, hint_requested, topic_mastered, etc.
- * @param {string} [params.subjectId]
- * @param {number|string} [params.chapterId]
- * @param {number|string} [params.topicId]
- * @param {number|string} [params.questionId]
- * @param {Object} [params.metadata={}]
+ * Log a student behavioral learning event (lesson_started, hint_requested, explanation_viewed)
+ * through the backend telemetry endpoint rather than direct Supabase table writes.
  */
 export async function logLearningEvent({
   userId = null,
@@ -21,68 +33,52 @@ export async function logLearningEvent({
   questionId = null,
   metadata = {},
 }) {
-  const activeUserId = userId || getActiveUserId();
-  if (!activeUserId || !supabase || !eventType) {
+  if (!eventType || ASSESSMENT_EVENT_TYPES.has(String(eventType))) {
     return false;
   }
-
-  const payload = {
-    user_id: activeUserId,
-    event_type: eventType,
-    metadata: metadata || {},
-    created_at: new Date().toISOString(),
-  };
-
-  if (subjectId) payload.subject_id = subjectId;
-  if (chapterId && (typeof chapterId === "number" || /^\d+$/.test(chapterId))) {
-    payload.chapter_id = parseInt(chapterId, 10);
-  }
-  if (topicId && (typeof topicId === "number" || /^\d+$/.test(topicId))) {
-    payload.topic_id = parseInt(topicId, 10);
-  }
-  if (questionId && (typeof questionId === "number" || /^\d+$/.test(questionId))) {
-    payload.question_id = parseInt(questionId, 10);
-  }
-
-  try {
-    const { error } = await supabase.from("learning_events").insert(payload);
-    if (error) {
-      console.warn("[learningEvents] Event log warning:", error.message);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error("[learningEvents] Exception logging event:", err);
-    return false;
-  }
+  return batchLogLearningEvents([
+    {
+      user_id: userId || getActiveUserId(),
+      event_type: eventType,
+      subject_id: subjectId,
+      chapter_id: chapterId,
+      topic_id: topicId,
+      question_id: questionId,
+      metadata,
+      created_at: new Date().toISOString(),
+    },
+  ]);
 }
 
 /**
- * Batch insert learning events.
+ * Batch send behavioral learning events to `/api/learning-events`.
  */
 export async function batchLogLearningEvents(events = []) {
   const activeUserId = getActiveUserId();
-  if (!activeUserId || !supabase || !Array.isArray(events) || events.length === 0) {
+  const session = getActiveSession();
+  if (!activeUserId || !session?.access_token || !Array.isArray(events) || events.length === 0) {
     return false;
   }
 
-  const rows = events.map((evt) => ({
-    user_id: evt.user_id || activeUserId,
-    event_type: evt.event_type || evt.type || "generic_event",
-    subject_id: evt.subject_id || evt.sid || null,
-    metadata: evt.metadata || evt.payload || {},
-    created_at: evt.created_at || new Date().toISOString(),
-  }));
+  const behavioralEvents = events.filter(
+    (evt) => evt && !ASSESSMENT_EVENT_TYPES.has(String(evt.event_type || evt.type || ""))
+  );
+  if (behavioralEvents.length === 0 || typeof fetch !== "function") {
+    return false;
+  }
 
   try {
-    const { error } = await supabase.from("learning_events").insert(rows);
-    if (error) {
-      console.warn("[learningEvents] Batch log warning:", error.message);
-      return false;
-    }
-    return true;
+    const res = await fetch(resolveEventsEndpoint(), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ events: behavioralEvents }),
+    });
+    return res.ok;
   } catch (err) {
-    console.error("[learningEvents] Exception batch logging events:", err);
+    console.error("[learningEvents] Exception logging behavioral events:", err);
     return false;
   }
 }

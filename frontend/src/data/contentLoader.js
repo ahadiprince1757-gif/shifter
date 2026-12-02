@@ -1,33 +1,35 @@
 import { db } from "../db/db";
-import { mathTopics } from "./math.js";
-import { physicsTopics } from "./physics.js";
-import { chemistryTopics } from "./chemistry.js";
-import { biologyTopics } from "./biology.js";
-import { englishTopics } from "./english.js";
-import { computerTopics } from "./computer.js";
 import staticCurriculum from "./curriculum.json";
 import { ACTIVE_SUBJECT_IDS } from "./subjectRegistry";
 import { curriculumRepo } from "../repository/curriculumRepo";
 
 export const CONTENT_VERSION = 21;
 
-const STATIC_SUBJECT_MAP = {
-  math: mathTopics,
-  physics: physicsTopics,
-  chemistry: chemistryTopics,
-  biology: biologyTopics,
-  english: englishTopics,
-  computer: computerTopics,
-};
+const LOADED_SUBJECT_CACHE = new Map();
 
 export const SUBJECT_TOPIC_LOADERS = {
-  math: () => Promise.resolve(mathTopics),
-  physics: () => Promise.resolve(physicsTopics),
-  chemistry: () => Promise.resolve(chemistryTopics),
-  biology: () => Promise.resolve(biologyTopics),
-  english: () => Promise.resolve(englishTopics),
-  computer: () => Promise.resolve(computerTopics),
+  math: () => import("./math.js").then((m) => m.mathTopics),
+  physics: () => import("./physics.js").then((m) => m.physicsTopics),
+  chemistry: () => import("./chemistry.js").then((m) => m.chemistryTopics),
+  biology: () => import("./biology.js").then((m) => m.biologyTopics),
+  english: () => import("./english.js").then((m) => m.englishTopics),
+  computer: () => import("./computer.js").then((m) => m.computerTopics),
 };
+
+export async function loadSubjectTopics(subjectId) {
+  const sid = String(subjectId || "").toLowerCase().trim();
+  if (LOADED_SUBJECT_CACHE.has(sid)) {
+    return LOADED_SUBJECT_CACHE.get(sid);
+  }
+  const loader = SUBJECT_TOPIC_LOADERS[sid];
+  if (!loader) return null;
+  const topics = await loader();
+  if (Array.isArray(topics)) {
+    LOADED_SUBJECT_CACHE.set(sid, topics);
+    return topics;
+  }
+  return null;
+}
 
 /**
  * Normalizes a topic string for loose comparison (handles dashes and whitespace).
@@ -48,7 +50,7 @@ export async function getBundledTopic(subjectId, chapterId, topicId) {
   const sid = String(subjectId || "").toLowerCase().trim();
   const chid = String(chapterId || "").trim();
   const tid = String(topicId || "").trim();
-  const topics = STATIC_SUBJECT_MAP[sid];
+  const topics = await loadSubjectTopics(sid);
   if (!topics || !Array.isArray(topics)) return null;
 
   try {
@@ -95,8 +97,17 @@ export async function getBundledTopic(subjectId, chapterId, topicId) {
   }
 }
 
+export async function seedSubjectTopics(subjectId) {
+  const topics = await loadSubjectTopics(subjectId);
+  if (Array.isArray(topics) && topics.length > 0) {
+    await db.topics.bulkPut(topics);
+    return { count: topics.length };
+  }
+  return { count: 0 };
+}
+
 /**
- * Idempotently seeds all bundled topics into Dexie IndexedDB.
+ * Idempotently seeds curriculum metadata immediately and loads subject topics on demand.
  * Only writes when the stored content version differs or if the database is unseeded.
  */
 export async function seedBundledTopics(force = false) {
@@ -104,12 +115,19 @@ export async function seedBundledTopics(force = false) {
     const meta = await db.sync_metadata.get("content_version").catch(() => null);
     const existingCount = await db.topics.count().catch(() => 0);
 
+    // Keep Dexie curriculum table aligned with canonical subjects and chapters on startup
+    const canonical = staticCurriculum.filter((s) => ACTIVE_SUBJECT_IDS.includes(s.id));
+    await curriculumRepo.upsertBatch(canonical.map((c) => ({ ...c, is_deleted: false }))).catch(() => {});
+
     // If already seeded at current content version and has content, skip
     if (!force && meta?.version === CONTENT_VERSION && existingCount >= 390) {
       return { skipped: true, count: existingCount };
     }
 
-    const allTopics = Object.values(STATIC_SUBJECT_MAP).flat().filter(Boolean);
+    const loadedArrays = await Promise.all(
+      Object.keys(SUBJECT_TOPIC_LOADERS).map((sid) => loadSubjectTopics(sid))
+    );
+    const allTopics = loadedArrays.flat().filter(Boolean);
 
     if (allTopics.length > 0) {
       // Remove any deprecated/orphan topics no longer in the static bundle
@@ -121,10 +139,6 @@ export async function seedBundledTopics(force = false) {
       }
 
       await db.topics.bulkPut(allTopics);
-
-      // Keep Dexie curriculum table aligned with canonical subjects and chapters
-      const canonical = staticCurriculum.filter((s) => ACTIVE_SUBJECT_IDS.includes(s.id));
-      await curriculumRepo.upsertBatch(canonical.map((c) => ({ ...c, is_deleted: false }))).catch(() => {});
 
       await db.sync_metadata.put({
         table_name: "content_version",

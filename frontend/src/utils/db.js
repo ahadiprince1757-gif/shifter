@@ -18,13 +18,12 @@ db.version(3).stores({
   mastered: "[userId+topicKey], userId, topicKey",
 });
 
-// Auto-recovery if database connection ever gets stuck or corrupted
-db.open().catch(async (err) => {
-  if (err.name === "UpgradeError" || err.name === "DatabaseClosedError") {
-    console.warn("TixarProgressDB upgrade error detected, auto-resetting database...", err);
-    await Dexie.delete("TixarProgressDB");
-    await db.open();
-  }
+// Non-destructive open error handling (Phase 5 / 3D-5):
+// Never silently delete TixarProgressDB on UpgradeError/DatabaseClosedError.
+export let legacyDbOpenError = null;
+db.open().catch((err) => {
+  legacyDbOpenError = err;
+  console.warn("[TixarProgressDB] Failed to open legacy database (non-destructive):", err?.message || err);
 });
 
 export default db;

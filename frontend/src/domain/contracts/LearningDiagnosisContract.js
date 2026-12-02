@@ -9,6 +9,14 @@
  * - Separation of Evidence, Diagnosis, Repair, and Response layers
  */
 
+import {
+  AUTHORITY_STATUS,
+  createVersionStamp,
+  isAuthoritativeStatus,
+  normalizeAuthorityStatus,
+  validateVersionStamp,
+} from "./AuthorityContract.js";
+
 export const LEARNING_DIAGNOSIS_STATES = Object.freeze({
   CORRECT: "CORRECT",
   DIAGNOSED: "DIAGNOSED",
@@ -53,10 +61,30 @@ export function createLearningDiagnosis({
   },
   stepAnalysis = null,
   expectedAnswer = "",
+  authority_status = null,
+  authorityStatus = null,
+  content_version = null,
+  contentVersion = null,
+  question_version = null,
+  questionVersion = null,
+  grader_version = null,
+  graderVersion = null,
+  diagnostic_engine_version = null,
+  diagnosticEngineVersion = null,
+  schema_version = null,
+  schemaVersion = null,
 }) {
   const normalizedState = Object.values(LEARNING_DIAGNOSIS_STATES).includes(state)
     ? state
     : LEARNING_DIAGNOSIS_STATES.INCONCLUSIVE;
+
+  const versionStamp = createVersionStamp({
+    content_version: content_version ?? contentVersion,
+    question_version: question_version ?? questionVersion,
+    grader_version: grader_version ?? graderVersion,
+    diagnostic_engine_version: diagnostic_engine_version ?? diagnosticEngineVersion,
+    schema_version: schema_version ?? schemaVersion,
+  });
 
   const statusAlias =
     normalizedState === LEARNING_DIAGNOSIS_STATES.CORRECT
@@ -115,6 +143,11 @@ export function createLearningDiagnosis({
         : (diagnosis?.confidence ?? 0) >= 0.5
         ? "medium"
         : "low",
+    authority_status: normalizeAuthorityStatus(
+      authority_status ?? authorityStatus,
+      AUTHORITY_STATUS.PROVISIONAL_CLIENT
+    ),
+    ...versionStamp,
   };
 }
 
@@ -124,6 +157,12 @@ export function validateLearningDiagnosis(ld) {
   }
   if (!Object.values(LEARNING_DIAGNOSIS_STATES).includes(ld.state)) {
     throw new Error(`[LearningDiagnosis] Invalid state: ${ld.state}`);
+  }
+  if (ld.authority_status !== undefined && !isAuthoritativeStatus(ld.authority_status)) {
+    throw new Error(`[LearningDiagnosis] Invalid authority_status: ${ld.authority_status}`);
+  }
+  if (ld.authority_status !== undefined || ld.schema_version !== undefined) {
+    validateVersionStamp(ld);
   }
   if (ld.state === LEARNING_DIAGNOSIS_STATES.DIAGNOSED) {
     if (!Array.isArray(ld.diagnosis?.evidenceIds) || ld.diagnosis.evidenceIds.length === 0) {

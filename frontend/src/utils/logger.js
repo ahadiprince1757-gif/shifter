@@ -31,18 +31,20 @@ class FrontendLogger {
     // Start batch processing
     this._startBatchTimer();
 
-    // Log uncaught errors
-    window.addEventListener("error", (event) => {
-      this.error("UNCAUGHT_ERROR", event.error, {
-        filename: event.filename,
-        lineno: event.lineno,
+    if (typeof window !== "undefined") {
+      // Log uncaught errors
+      window.addEventListener("error", (event) => {
+        this.error("UNCAUGHT_ERROR", event.error, {
+          filename: event.filename,
+          lineno: event.lineno,
+        });
       });
-    });
 
-    // Log unhandled promise rejections
-    window.addEventListener("unhandledrejection", (event) => {
-      this.error("UNHANDLED_PROMISE_REJECTION", event.reason);
-    });
+      // Log unhandled promise rejections
+      window.addEventListener("unhandledrejection", (event) => {
+        this.error("UNHANDLED_PROMISE_REJECTION", event.reason);
+      });
+    }
   }
 
   /**
@@ -170,15 +172,17 @@ class FrontendLogger {
       this._flushLogs();
     }, this.batchInterval);
 
-    // Also flush on page unload
-    window.addEventListener("beforeunload", () => {
-      this._flushLogs();
-    });
+    if (typeof window !== "undefined") {
+      // Also flush on page unload
+      window.addEventListener("beforeunload", () => {
+        this._flushLogs();
+      });
 
-    // Retry flushing queued logs when internet is restored
-    window.addEventListener("online", () => {
-      this._flushLogs();
-    });
+      // Retry flushing queued logs when internet is restored
+      window.addEventListener("online", () => {
+        this._flushLogs();
+      });
+    }
   }
 
   /**

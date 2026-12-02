@@ -103,6 +103,12 @@ db.version(22).stores({
   user_achievements: "[user_id+achievement_name], user_id, achievement_name, unlocked_at",
 });
 
+// Version 23 (Phase 5 / 3D v4.1): Additive hydration checkpoints & note revision DAG
+db.version(23).stores({
+  sync_checkpoints: "[user_id+entity_type], user_id, entity_type, last_updated_at, last_pk",
+  user_note_revisions: "++id, [user_id+topic_key+revision_hash], user_id, topic_key, created_at",
+});
+
 db.on("populate", () => {
   console.log("Database initialized for the first time.");
 });

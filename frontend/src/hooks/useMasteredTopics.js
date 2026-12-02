@@ -79,25 +79,31 @@ export function useMasteredTopics() {
           const dbEntries = [];
 
           for (const item of remoteProgress) {
-            if (item.mastered && item.topicKey) {
-              masteredKeys.add(item.topicKey);
-              dbEntries.push({ userId, topicKey: item.topicKey });
+            const resolvedKey =
+              item?.topicKey ||
+              item?.topic_key ||
+              (item?.subject_id && item?.chapter_key && item?.topic_title
+                ? `${item.subject_id}|${item.chapter_key}|${item.topic_title}`
+                : null);
+            if (item?.mastered && resolvedKey) {
+              masteredKeys.add(resolvedKey);
+              dbEntries.push({ userId, topicKey: resolvedKey });
             }
           }
 
-          // ALWAYS sync state and local DB with remote response for THIS user
-          setMastered(masteredKeys);
+          // Preserve local mastered keys if remote returned empty while offline/unpopulated
+          if (masteredKeys.size > 0) {
+            setMastered(masteredKeys);
 
-          // Clear old records for this user or legacy unassigned entries
-          try {
-            const allItems = await db.mastered.toArray();
-            const keysToDelete = allItems
-              .filter((i) => i.userId === userId || !i.userId)
-              .map((i) => (i.userId ? [i.userId, i.topicKey] : i.topicKey));
-            if (keysToDelete.length > 0) {
-              await db.mastered.bulkDelete(keysToDelete).catch(() => {});
-            }
-          } catch (err) {
+            try {
+              const allItems = await db.mastered.toArray();
+              const keysToDelete = allItems
+                .filter((i) => i.userId === userId || !i.userId)
+                .map((i) => (i.userId ? [i.userId, i.topicKey] : i.topicKey));
+              if (keysToDelete.length > 0) {
+                await db.mastered.bulkDelete(keysToDelete).catch(() => {});
+              }
+            } catch (err) {
             console.debug("Error clearing legacy mastered entries", err);
           }
 
@@ -111,6 +117,7 @@ export function useMasteredTopics() {
             localStorage.setItem(lastFetchKey, String(Date.now()));
           } catch (err) {
             console.debug("Error writing mastered topics to localStorage", err);
+          }
           }
         }
       } catch (err) {

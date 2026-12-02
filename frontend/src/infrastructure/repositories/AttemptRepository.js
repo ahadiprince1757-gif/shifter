@@ -12,6 +12,11 @@ import {
   DIAGNOSIS_OUTCOME_STATUS,
   validateSubmissionEntity,
 } from "../../domain/contracts/SubmissionEntity.js";
+import {
+  AUTHORITY_STATUS,
+  createVersionStamp,
+  extractClientObservations,
+} from "../../domain/contracts/AuthorityContract.js";
 import { buildTopicKey } from "../persistence/topicKey.js";
 
 export class AttemptRepository {
@@ -30,6 +35,7 @@ export class AttemptRepository {
     validateSubmissionEntity(submission);
 
     const now = new Date().toISOString();
+    const versionStamp = createVersionStamp(submission);
     const record = {
       submission_id: submission.submissionId,
       user_id: submission.userId || "anonymous",
@@ -42,6 +48,8 @@ export class AttemptRepository {
       processing_status: submission.processingStatus || PROCESSING_STATUS.CAPTURED,
       evaluation_status: submission.evaluationStatus || EVALUATION_STATUS.PENDING,
       diagnosis_status: submission.diagnosisStatus || DIAGNOSIS_OUTCOME_STATUS.PENDING,
+      authority_status: submission.authority_status || AUTHORITY_STATUS.PROVISIONAL_CLIENT,
+      ...versionStamp,
       created_at: submission.clientTimestamp || now,
       updated_at: now,
     };
@@ -97,13 +105,17 @@ export class AttemptRepository {
       ? DIAGNOSIS_OUTCOME_STATUS.CORRECT
       : (diagnosis?.status === "diagnosed" ? DIAGNOSIS_OUTCOME_STATUS.DIAGNOSED : DIAGNOSIS_OUTCOME_STATUS.INCONCLUSIVE);
 
+    const attemptScore = isCorrect ? 100 : (evaluation?.isPartial ? 50 : 0);
     const attemptUpdates = {
       processing_status: PROCESSING_STATUS.COMPLETED,
       evaluation_status: EVALUATION_STATUS.EVALUATED,
       diagnosis_status: diagnosisStatus,
+      authority_status: AUTHORITY_STATUS.PROVISIONAL_CLIENT,
       is_correct: isCorrect,
+      client_is_correct: isCorrect,
       grade: evaluation?.grade || (isCorrect ? "correct" : "incorrect"),
-      score: isCorrect ? 100 : (evaluation?.isPartial ? 50 : 0),
+      score: attemptScore,
+      client_score: attemptScore,
       diagnosis_data: diagnosis || null,
       updated_at: now,
     };
@@ -126,6 +138,20 @@ export class AttemptRepository {
     const isAuthenticated = Boolean(resolvedUserId && resolvedUserId !== "anonymous");
     const topicKey = buildTopicKey(metadata.subjectId, metadata.chapterId, metadata.topicId);
     const skillId = diagnosis?.skill?.id || diagnosis?.diagnosis?.smallestSkill || null;
+    const versionStamp = createVersionStamp({
+      content_version: metadata.content_version ?? diagnosis?.content_version,
+      question_version: metadata.question_version ?? diagnosis?.question_version,
+      grader_version: metadata.grader_version ?? diagnosis?.grader_version,
+      diagnostic_engine_version:
+        metadata.diagnostic_engine_version ?? diagnosis?.diagnostic_engine_version,
+      schema_version: metadata.schema_version ?? diagnosis?.schema_version,
+    });
+    const clientObservations = extractClientObservations({
+      isCorrect,
+      score: attemptUpdates.score,
+      diagnosis: diagnosis || null,
+      skillId,
+    });
 
     const outboxRecord = {
       idempotency_key: `attempt_${submissionId}`,
@@ -138,12 +164,17 @@ export class AttemptRepository {
         user_id: resolvedUserId,
         question_id: metadata.questionId || null,
         question_key: String(metadata.questionId ?? ""),
+        question_index: metadata.questionIndex ?? null,
         topic_id: metadata.topicId || null,
         topic_key: topicKey || null,
+        topic_title: metadata.topicTitle || metadata.topic || null,
         subject_id: metadata.subjectId || null,
         chapter_key: metadata.chapterId || null,
         user_answer: savedAnswer,
         user_work: savedWork,
+        authority_status: AUTHORITY_STATUS.PROVISIONAL_CLIENT,
+        ...clientObservations,
+        ...versionStamp,
         is_correct: isCorrect,
         grade: attemptUpdates.grade,
         score: attemptUpdates.score,
