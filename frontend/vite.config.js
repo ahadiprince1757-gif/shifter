@@ -1,10 +1,56 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'url'
-import { dirname, resolve } from 'path'
+import { dirname, resolve, join } from 'path'
+import fs from 'fs'
+import crypto from 'crypto'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
+
+function tixarOfflinePrecachePlugin() {
+  return {
+    name: 'tixar-offline-precache',
+    apply: 'build',
+    writeBundle(outputOptions) {
+      const outDir = outputOptions.dir || resolve(__dirname, 'dist');
+      const swPath = join(outDir, 'sw.js');
+      if (!fs.existsSync(swPath)) return;
+
+      const assetsDir = join(outDir, 'assets');
+      const precacheList = [
+        '/',
+        '/index.html',
+        '/manifest.json',
+        '/tixar-logo.webp',
+        '/tixar-logo.png',
+      ];
+
+      if (fs.existsSync(assetsDir)) {
+        const files = fs.readdirSync(assetsDir).sort();
+        for (const file of files) {
+          if (file.endsWith('.js') || file.endsWith('.css')) {
+            precacheList.push(`/assets/${file}`);
+          }
+        }
+      }
+
+      const uniqueAssets = [...new Set(precacheList)];
+      const manifestHash = crypto
+        .createHash('sha256')
+        .update(uniqueAssets.join('|'))
+        .digest('hex')
+        .slice(0, 10);
+
+      let swSource = fs.readFileSync(swPath, 'utf-8');
+      swSource = swSource
+        .replace('__TIXAR_CACHE_NAME__', `Tixar-${manifestHash}`)
+        .replace('/* __PRECACHE_MANIFEST__ */ []', JSON.stringify(uniqueAssets, null, 2));
+
+      fs.writeFileSync(swPath, swSource, 'utf-8');
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, __dirname, '')
@@ -23,7 +69,7 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_API_URL': JSON.stringify(apiUrl),
       'import.meta.env.API_URL': JSON.stringify(apiUrl),
     },
-    plugins: [react()],
+    plugins: [react(), tixarOfflinePrecachePlugin()],
 
   resolve: {
     alias: {

@@ -7,9 +7,12 @@ import App from './App.jsx'
 import './design-system/index.css'
 import './index.css'
 
-// Automatically reload when a deployment update makes older chunk hashes obsolete
+// Automatically reload when a deployment update makes older chunk hashes obsolete (online only)
 window.addEventListener('vite:preloadError', (event) => {
   event.preventDefault();
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
   window.location.reload();
 });
 

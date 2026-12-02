@@ -1,17 +1,28 @@
-const CACHE_NAME = 'Tixar-v19.0';
-const ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/tixar-logo.webp',
-  '/tixar-logo.png'
-];
+const RAW_CACHE_NAME = '__TIXAR_CACHE_NAME__';
+const CACHE_NAME = RAW_CACHE_NAME.startsWith('__') ? 'Tixar-v20.0' : RAW_CACHE_NAME;
+
+const PRECACHE_MANIFEST = /* __PRECACHE_MANIFEST__ */ [];
+const ASSETS = PRECACHE_MANIFEST.length > 0
+  ? PRECACHE_MANIFEST
+  : [
+      '/',
+      '/index.html',
+      '/manifest.json',
+      '/tixar-logo.webp',
+      '/tixar-logo.png',
+    ];
 
 self.addEventListener('install', (e) => {
-  self.skipWaiting(); // Force the waiting service worker to become the active service worker
+  self.skipWaiting();
   e.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(ASSETS);
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.allSettled(
+        ASSETS.map((assetUrl) =>
+          cache.add(assetUrl).catch((err) => {
+            console.warn('[SW] Precache skipped for:', assetUrl, err?.message || err);
+          })
+        )
+      );
     })
   );
 });
@@ -19,12 +30,14 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys().then((keyList) => {
-      return Promise.all(keyList.map((key) => {
-        if (key !== CACHE_NAME) {
-          return caches.delete(key);
-        }
-      }));
-    }).then(() => self.clients.claim()) // Claim all clients immediately
+      return Promise.all(
+        keyList.map((key) => {
+          if (key !== CACHE_NAME) {
+            return caches.delete(key);
+          }
+        })
+      );
+    }).then(() => self.clients.claim())
   );
 });
 
@@ -36,8 +49,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Bypass service worker for cross-origin requests (Render API/health, Supabase, CDNs),
-  // non-GET requests, API routes, health checks, and Vite HMR internals.
+  // Bypass non-GET requests
   if (e.request.method !== 'GET') {
     return;
   }
@@ -49,6 +61,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
+  // Bypass cross-origin requests (Render API/health, Supabase, Google Fonts, CDNs)
   if (parsedUrl.origin !== self.location.origin) {
     return;
   }
@@ -56,8 +69,8 @@ self.addEventListener('fetch', (e) => {
   if (
     url.includes('/api/') ||
     url.includes('/health') ||
-    url.includes('/@vite') || 
-    url.includes('/@react-refresh') || 
+    url.includes('/@vite') ||
+    url.includes('/@react-refresh') ||
     url.includes('?t=') ||
     url.includes('supabase.co') ||
     url.includes('/auth/') ||
@@ -71,19 +84,32 @@ self.addEventListener('fetch', (e) => {
 
   e.respondWith(
     (async () => {
-      // Network-first for HTML files/navigation to ensure we get the latest asset hashes
-      if (e.request.mode === 'navigate' || url.endsWith('.html') || url.endsWith('/')) {
+      // Network-first for SPA navigations with reliable /index.html offline fallback
+      if (
+        e.request.mode === 'navigate' ||
+        parsedUrl.pathname.endsWith('.html') ||
+        parsedUrl.pathname === '/'
+      ) {
         try {
           const netResponse = await fetch(e.request);
           if (netResponse && netResponse.status === 200) {
             const cache = await caches.open(CACHE_NAME);
             cache.put(e.request, netResponse.clone());
+            if (parsedUrl.pathname === '/' || parsedUrl.pathname === '/index.html') {
+              cache.put('/index.html', netResponse.clone());
+            }
+            return netResponse;
           }
-          return netResponse;
+          // Fall through to cached SPA shell on 5xx
+          throw new Error(`Navigation returned status ${netResponse?.status}`);
         } catch {
-          const cachedResponse = await caches.match(e.request);
-          if (cachedResponse) return cachedResponse;
-          // If no cached HTML, return a basic offline page
+          const exactMatch = await caches.match(e.request);
+          if (exactMatch) return exactMatch;
+
+          // Critical SPA fallback: serve cached /index.html for any deep route (/subjects/math, /learn/..., /gaps)
+          const spaShell = (await caches.match('/index.html')) || (await caches.match('/'));
+          if (spaShell) return spaShell;
+
           return new Response(
             '<html><body><h1>You are offline</h1><p>Please check your internet connection and try again.</p></body></html>',
             { headers: { 'Content-Type': 'text/html' } }
@@ -101,7 +127,6 @@ self.addEventListener('fetch', (e) => {
         const netResponse = await fetch(e.request);
         if (netResponse && netResponse.status === 200) {
           const contentType = netResponse.headers.get('content-type') || '';
-          // Ensure we don't accidentally treat SPA fallback HTML as a JS/CSS asset
           if (
             (url.includes('/assets/') && url.endsWith('.js') && !contentType.includes('javascript')) ||
             (url.includes('/assets/') && url.endsWith('.css') && !contentType.includes('css'))
@@ -113,12 +138,8 @@ self.addEventListener('fetch', (e) => {
         }
         return netResponse;
       } catch {
-        // Network failed and no cache — return a 503 instead of throwing
         return new Response('Service Unavailable', { status: 503, statusText: 'Offline' });
       }
     })()
   );
 });
-
-
-

@@ -18,10 +18,12 @@ function lazyWithRetry(componentImport) {
       return await componentImport();
     } catch (error) {
       const msg = error?.message || "";
+      const isOnline = typeof navigator === "undefined" ? true : navigator.onLine;
       if (
-        msg.includes("dynamically imported module") ||
-        msg.includes("Failed to fetch") ||
-        msg.includes("error loading dynamically imported module")
+        isOnline &&
+        (msg.includes("dynamically imported module") ||
+          msg.includes("Failed to fetch") ||
+          msg.includes("error loading dynamically imported module"))
       ) {
         const retryKey = "retry_" + window.location.pathname;
         if (!window.sessionStorage.getItem(retryKey)) {
