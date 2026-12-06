@@ -1,4 +1,7 @@
-# Add project specific ProGuard rules here.
+# Keep Capacitor bridge & plugin classes intact under R8
+-keep class com.getcapacitor.** { *; }
+-keep class com.Tixar.app.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 # You can control the set of applied configuration files using the
 # proguardFiles setting in build.gradle.
 #

@@ -5,6 +5,8 @@ import toast from "react-hot-toast";
 import { AuthContext } from "./AuthContext";
 import { clearUserDataForUserSwitch, migrateGuestDataToUser } from "../utils/userCleanup";
 import { handleUserSwitch } from "../utils/userSwitchTransaction";
+import { requestAccountDeletion } from "../services/accountService";
+import { registerNativeListeners } from "../utils/nativePlatform";
 
 const SESSION_CACHE_KEY = "shifter_cached_session";
 const CURRENT_USER_ID_KEY = "shifter_current_user_id";
@@ -137,7 +139,13 @@ export function AuthProvider({ children }) {
       setTimeout(() => setSessionLoading(false), 0);
     }
 
+    const unregisterNative = registerNativeListeners({
+      supabaseClient: supabase,
+      navigate,
+    });
+
     return () => {
+      unregisterNative();
       if (subscription) {
         subscription.unsubscribe();
       }
@@ -161,6 +169,27 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const deleteAccount = async () => {
+    const currentUserId = session?.user?.id || localStorage.getItem(CURRENT_USER_ID_KEY);
+    const accessToken = session?.access_token;
+    const res = await requestAccountDeletion({
+      accessToken,
+      userId: currentUserId,
+    });
+    if (
+      !res?.deleted ||
+      (res?.status !== "COMPLETED" && !res?.alreadyCompleted && !res?.verified)
+    ) {
+      const err = new Error("Account deletion could not be verified as completed.");
+      err.code = res?.code || "VERIFICATION_INCOMPLETE";
+      err.deletionStatus = res?.deletionStatus || res?.status || "FAILED_RETRYABLE";
+      throw err;
+    }
+    cacheSession(null);
+    setSession(null);
+    toast.success("Your account has been deleted.");
+    return res;
+  };
 
   return (
     <AuthContext.Provider
@@ -173,6 +202,7 @@ export function AuthProvider({ children }) {
         setAuthReason,
         openAuthWithReason,
         logout,
+        deleteAccount,
       }}
     >
       {children}

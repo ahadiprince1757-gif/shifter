@@ -1,0 +1,148 @@
+import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  NATIVE_AUTH_REDIRECT_URL,
+  isNativeCapacitor,
+  getAuthRedirectUrl,
+  handleAuthCallbackUrl,
+  handleNativeBackPress,
+} from "../utils/nativePlatform.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const repoRoot = path.resolve(__dirname, "../../..");
+
+describe("Phase 3 — Android Native Integration & Production Hardening", () => {
+  it("uses com.Tixar.app://auth-callback on Capacitor native and origin on web", () => {
+    const nativeWin = {
+      Capacitor: { isNativePlatform: () => true, platform: "android" },
+      location: { origin: "https://localhost" },
+    };
+    const webWin = { location: { origin: "https://tixar-iota.vercel.app" } };
+
+    expect(isNativeCapacitor(nativeWin)).toBe(true);
+    expect(isNativeCapacitor(webWin)).toBe(false);
+    expect(getAuthRedirectUrl(nativeWin)).toBe(NATIVE_AUTH_REDIRECT_URL);
+    expect(getAuthRedirectUrl(webWin)).toBe("https://tixar-iota.vercel.app");
+  });
+
+  it("validates OAuth/Magic Link callback URLs and rejects untrusted origins or missing credentials", async () => {
+    let exchangedCode = null;
+    let setSessionTokens = null;
+    const mockSupabase = {
+      auth: {
+        async exchangeCodeForSession(code) {
+          exchangedCode = code;
+          return { data: { session: { user: { id: "u1" } } }, error: null };
+        },
+        async setSession(tokens) {
+          setSessionTokens = tokens;
+          return { data: { session: { user: { id: "u1" } } }, error: null };
+        },
+      },
+    };
+
+    const evilRes = await handleAuthCallbackUrl("https://evil.com/auth?code=steal", mockSupabase);
+    expect(evilRes.handled).toBe(false);
+    expect(evilRes.reason).toBe("untrusted_callback_origin");
+
+    const missingCreds = await handleAuthCallbackUrl("com.Tixar.app://auth-callback", mockSupabase);
+    expect(missingCreds.handled).toBe(false);
+    expect(missingCreds.reason).toBe("missing_auth_credentials");
+
+    const pkceRes = await handleAuthCallbackUrl(
+      "com.Tixar.app://auth-callback?code=pkce_123",
+      mockSupabase
+    );
+    expect(pkceRes.handled).toBe(true);
+    expect(exchangedCode).toBe("pkce_123");
+
+    const magicRes = await handleAuthCallbackUrl(
+      "com.Tixar.app://auth-callback#access_token=at_1&refresh_token=rt_1",
+      mockSupabase
+    );
+    expect(magicRes.handled).toBe(true);
+    expect(setSessionTokens).toEqual({ access_token: "at_1", refresh_token: "rt_1" });
+  });
+
+  it("handles Android hardware Back priority (overlay -> route back -> root exit)", () => {
+    let closed = false;
+    let backed = false;
+    let exited = false;
+
+    expect(
+      handleNativeBackPress({
+        pathname: "/learn/math/numbers/BODMAS",
+        canGoBack: true,
+        hasOpenOverlay: true,
+        closeOverlay: () => { closed = true; },
+        navigateBack: () => { backed = true; },
+        exitApp: () => { exited = true; },
+      })
+    ).toBe("closed_overlay");
+    expect(closed).toBe(true);
+    expect(backed).toBe(false);
+
+    expect(
+      handleNativeBackPress({
+        pathname: "/learn/math/numbers/BODMAS",
+        canGoBack: true,
+        hasOpenOverlay: false,
+        navigateBack: () => { backed = true; },
+        exitApp: () => { exited = true; },
+      })
+    ).toBe("navigated_back");
+    expect(backed).toBe(true);
+
+    expect(
+      handleNativeBackPress({
+        pathname: "/subjects",
+        canGoBack: true,
+        hasOpenOverlay: false,
+        exitApp: () => { exited = true; },
+      })
+    ).toBe("exited_app");
+    expect(exited).toBe(true);
+  });
+
+  it("enforces hardened Capacitor, AndroidManifest, MainActivity, and Gradle production settings", () => {
+    const capCfg = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, "capacitor.config.json"), "utf8")
+    );
+    expect(capCfg.server?.url).toBeUndefined();
+    expect(capCfg.server?.cleartext).toBeUndefined();
+    expect(capCfg.server?.androidScheme).toBe("https");
+
+    const manifest = fs.readFileSync(
+      path.join(repoRoot, "android/app/src/main/AndroidManifest.xml"),
+      "utf8"
+    );
+    expect(manifest).toContain('android:allowBackup="false"');
+    expect(manifest).toContain('android:usesCleartextTraffic="false"');
+    expect(manifest).toContain('android:scheme="com.Tixar.app"');
+    expect(manifest).toContain('android:host="auth-callback"');
+
+    const mainActivity = fs.readFileSync(
+      path.join(repoRoot, "android/app/src/main/java/com/Tixar/app/MainActivity.java"),
+      "utf8"
+    );
+    expect(mainActivity).toContain("ApplicationInfo.FLAG_DEBUGGABLE");
+    expect(mainActivity).not.toMatch(/setWebContentsDebuggingEnabled\(true\)/);
+
+    const gradleProps = fs.readFileSync(
+      path.join(repoRoot, "android/gradle.properties"),
+      "utf8"
+    );
+    expect(gradleProps).not.toMatch(/org\.gradle\.java\.home/);
+
+    const buildGradle = fs.readFileSync(
+      path.join(repoRoot, "android/app/build.gradle"),
+      "utf8"
+    );
+    expect(buildGradle).toContain("minifyEnabled true");
+    expect(buildGradle).toContain("shrinkResources true");
+    expect(buildGradle).toContain("signingConfigs");
+  });
+});

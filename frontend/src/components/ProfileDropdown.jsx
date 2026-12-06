@@ -5,8 +5,11 @@ import { useClickOutside } from "../hooks/useClickOutside";
 import LegalModal from "./LegalModal";
 
 export default function ProfileDropdown() {
-  const { session, logout, setShowAuthModal, openAuthWithReason } = useAuth();
+  const { session, logout, deleteAccount, setShowAuthModal, openAuthWithReason } = useAuth();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [legalDoc, setLegalDoc] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
@@ -30,6 +33,21 @@ export default function ProfileDropdown() {
   const handleLogout = async () => {
     setProfileMenuOpen(false);
     await logout();
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    setDeletingAccount(true);
+    setDeleteError("");
+    try {
+      await deleteAccount();
+      setConfirmDeleteOpen(false);
+      setProfileMenuOpen(false);
+      navigate("/welcome", { replace: true });
+    } catch (err) {
+      setDeleteError(err?.message || "Failed to delete account. Please try again online.");
+    } finally {
+      setDeletingAccount(false);
+    }
   };
 
   // Signed In User Details
@@ -116,6 +134,18 @@ export default function ProfileDropdown() {
                 className="profile-menu-item"
                 onClick={() => {
                   setProfileMenuOpen(false);
+                  navigate("/account");
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+                  <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z" />
+                </svg>
+                Account Settings
+              </button>
+              <button
+                className="profile-menu-item"
+                onClick={() => {
+                  setProfileMenuOpen(false);
                   navigate("/legal?tab=terms");
                 }}
               >
@@ -133,6 +163,79 @@ export default function ProfileDropdown() {
                 </svg>
                 Log Out
               </button>
+              <button
+                type="button"
+                className="profile-menu-item"
+                style={{ color: "#dc2626" }}
+                onClick={() => {
+                  setDeleteError("");
+                  setConfirmDeleteOpen(true);
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+                  <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" />
+                </svg>
+                Delete Account
+              </button>
+              {confirmDeleteOpen && (
+                <div
+                  role="alertdialog"
+                  aria-label="Confirm account deletion"
+                  style={{
+                    marginTop: "0.5rem",
+                    padding: "0.75rem",
+                    borderTop: "1px solid var(--bd)",
+                    fontSize: "0.78rem",
+                    lineHeight: "1.4",
+                  }}
+                >
+                  <p style={{ margin: "0 0 0.5rem 0", fontWeight: 600, color: "#dc2626" }}>
+                    Delete your account?
+                  </p>
+                  <p style={{ margin: "0 0 0.6rem 0", opacity: 0.85 }}>
+                    Deleting your Tixar account is permanent. Your account, personal notes, learning progress, quiz and attempt history, mistakes, achievements, and local device data will be permanently deleted. This action cannot be undone.
+                  </p>
+                  {deleteError && (
+                    <p style={{ margin: "0 0 0.5rem 0", color: "#dc2626", fontWeight: 600 }}>
+                      {deleteError}
+                    </p>
+                  )}
+                  <div style={{ display: "flex", gap: "0.5rem" }}>
+                    <button
+                      type="button"
+                      disabled={deletingAccount}
+                      onClick={handleConfirmDeleteAccount}
+                      style={{
+                        flex: 1,
+                        padding: "0.4rem 0.6rem",
+                        background: "#dc2626",
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: "6px",
+                        fontWeight: 600,
+                        cursor: deletingAccount ? "not-allowed" : "pointer",
+                      }}
+                    >
+                      {deletingAccount ? "Deleting..." : "Confirm Delete"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingAccount}
+                      onClick={() => setConfirmDeleteOpen(false)}
+                      style={{
+                        flex: 1,
+                        padding: "0.4rem 0.6rem",
+                        background: "transparent",
+                        border: "1px solid var(--bd)",
+                        borderRadius: "6px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <>

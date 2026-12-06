@@ -13,7 +13,7 @@
     "db:rls": "node scripts/apply_all_rls.js",
     "deploy:render": "node -e \"require('dotenv').config(); const url = process.env.RENDER_DEPLOY_HOOK_URL; if (!url) { console.error('RENDER_DEPLOY_HOOK_URL not set in .env'); process.exit(1); } fetch(url, { method: 'POST' }).then(r => console.log('Render deploy triggered! Status:', r.status)).catch(err => console.error(err.message));\"",
     "import:csv": "node scripts/import_csv.js",
-    "test": "node tests/security.test.js && node tests/authorityContract.test.js && node tests/attemptAuthority.test.js && node tests/diagnosticAuthority.test.js && node tests/masteryAchievementAuthority.test.js && node tests/adversarial_authority.test.js && node tests/parityCorpus.test.js"
+    "test": "node tests/security.test.js && node tests/authorityContract.test.js && node tests/attemptAuthority.test.js && node tests/diagnosticAuthority.test.js && node tests/masteryAchievementAuthority.test.js && node tests/adversarial_authority.test.js && node tests/accountDeletion.test.js && node tests/parityCorpus.test.js"
   },
   "keywords": [],
   "author": "Prince Ahadi",

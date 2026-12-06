@@ -5,6 +5,7 @@ import logger from "../utils/logger";
 import toast from "react-hot-toast";
 import LegalModal from "./LegalModal";
 import InstallBanner from "./InstallBanner";
+import { getAuthRedirectUrl } from "../utils/nativePlatform";
 
 export default function WelcomeAuthScreen() {
   const navigate = useNavigate();
@@ -21,7 +22,7 @@ export default function WelcomeAuthScreen() {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: window.location.origin,
+          redirectTo: getAuthRedirectUrl(),
         },
       });
       if (error) throw error;
@@ -63,7 +64,7 @@ export default function WelcomeAuthScreen() {
             data: {
               full_name: fullName || email.split("@")[0],
             },
-            emailRedirectTo: window.location.origin,
+            emailRedirectTo: getAuthRedirectUrl(),
           },
         });
         if (error) throw error;

@@ -248,9 +248,20 @@ export const LEGAL_DOCS = {
           </ul>
           <p>Requests may be subject to identity verification and lawful retention obligations.</p>
 
-          <h3>10. DATA RETENTION</h3>
-          <p>Tixar retains information only as reasonably necessary for educational purposes, account management, security, and legal compliance.</p>
-          <p>Information may be anonymized or deleted when no longer necessary. Users may request account deletion subject to lawful obligations.</p>
+          <h3>10. DATA RETENTION &amp; ACCOUNT DELETION</h3>
+          <p>Users may permanently delete their Tixar account at any time from inside the application (<strong>Account Settings → Delete Account</strong>) or via our deletion page at <code>/delete-account</code>.</p>
+          <p><strong>What is permanently deleted when you delete your account:</strong></p>
+          <ul>
+            <li>your authentication account (<code>auth.users</code>), email address, profile identity, and login credentials;</li>
+            <li>your personal notes, subject enrollments, question attempts, diagnosed mistakes, topic progress, achievements, spaced reviews, learning events, and intelligence decisions;</li>
+            <li>your user-linked operational audit and telemetry logs, active sessions, authentication tokens, pending offline sync outbox items, and local device caches.</li>
+          </ul>
+          <p><strong>Limited operational records retained for security &amp; integrity:</strong></p>
+          <ul>
+            <li><strong>Deletion Lifecycle Record (90 days):</strong> Tixar retains a minimal server-side deletion request record containing a keyed HMAC user identifier, lifecycle status, timestamps, and safe error code (no email, name, notes, or learning history) for 90 days to verify completion and prevent duplicate processing.</li>
+            <li><strong>Anti-Resurrection Lock Tombstone:</strong> Tixar retains a minimal server-side account lock record (user UUID lock state, inaccessible to ordinary clients) so stale offline sync queues or cached tokens cannot recreate deleted records.</li>
+            <li>Deleted accounts cannot be restored, and any future account created (even with the same email) is treated as a separate account with no access to deleted data.</li>
+          </ul>
 
           <h3>15. SECURITY &amp; INCIDENT RESPONSE</h3>
           <p>Tixar takes reasonable measures to maintain platform security. In the event of a material security incident or data breach, Tixar may:</p>

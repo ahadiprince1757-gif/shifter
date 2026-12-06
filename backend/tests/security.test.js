@@ -273,6 +273,18 @@ async function run() {
     assert.strictEqual(hit429, true);
   });
 
+  await test("13. CORS allows Capacitor local origins (https://localhost, capacitor://localhost) in production", async () => {
+    for (const capOrigin of ["https://localhost", "capacitor://localhost"]) {
+      const res = await injectRequest({
+        method: "GET",
+        url: "/api/ping",
+        headers: { origin: capOrigin },
+      });
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.headers["access-control-allow-origin"], capOrigin);
+    }
+  });
+
   console.log(`\nPhase 1 Backend Security Tests Complete: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);
 }

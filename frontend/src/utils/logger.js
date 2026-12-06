@@ -27,6 +27,9 @@ class FrontendLogger {
     this.sessionId = this._generateSessionId();
     this.logQueue = [];
     this.enabled = options.enabled !== false;
+    // Disabled by default so client diagnostic/error events with userId/sessionId
+    // are not transmitted to /api/logs unless explicitly enabled & disclosed.
+    this.remoteEnabled = options.remoteEnabled === true;
 
     // Start batch processing
     this._startBatchTimer();
@@ -133,7 +136,7 @@ class FrontendLogger {
    * Send queued logs to backend (non-blocking)
    */
   _flushLogs() {
-    if (this.logQueue.length === 0) return;
+    if (!this.remoteEnabled || this.logQueue.length === 0) return;
 
     // Don't attempt to send logs when offline — keep them queued for later
     if (!navigator.onLine) return;

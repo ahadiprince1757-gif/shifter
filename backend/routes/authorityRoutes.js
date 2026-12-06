@@ -9,7 +9,7 @@
  */
 
 const express = require("express");
-const { authenticateRequest } = require("../middleware/security");
+const { authenticateWritableRequest } = require("../middleware/security");
 const { evaluateAuthoritativeAttempt } = require("../services/attemptAuthorityService");
 const {
   evaluateAuthoritativeMistake,
@@ -30,9 +30,13 @@ function createAuthorityRouter({
   // Phase 2: Authoritative Attempt Submission
   router.post("/attempt", gradeLimiter, async (req, res) => {
     const activeSupabase = getSupabase();
-    const { user, error: authError } = await authenticateRequest(req, activeSupabase);
+    const { user, error: authError, status: authStatus, code: authCode } =
+      await authenticateWritableRequest(req, activeSupabase);
     if (!user) {
-      return res.status(401).json({ error: authError || "Unauthorized" });
+      return res.status(authStatus || 401).json({
+        error: authError || "Unauthorized",
+        ...(authCode ? { code: authCode } : {}),
+      });
     }
 
     try {
@@ -78,9 +82,13 @@ function createAuthorityRouter({
   // Phase 3: Authoritative Mistake Diagnosis
   router.post("/mistake", gradeLimiter, async (req, res) => {
     const activeSupabase = getSupabase();
-    const { user, error: authError } = await authenticateRequest(req, activeSupabase);
+    const { user, error: authError, status: authStatus, code: authCode } =
+      await authenticateWritableRequest(req, activeSupabase);
     if (!user) {
-      return res.status(401).json({ error: authError || "Unauthorized" });
+      return res.status(authStatus || 401).json({
+        error: authError || "Unauthorized",
+        ...(authCode ? { code: authCode } : {}),
+      });
     }
 
     try {
@@ -106,9 +114,13 @@ function createAuthorityRouter({
   // Phase 3: Authoritative Repair Verification
   router.post("/verify-repair", gradeLimiter, async (req, res) => {
     const activeSupabase = getSupabase();
-    const { user, error: authError } = await authenticateRequest(req, activeSupabase);
+    const { user, error: authError, status: authStatus, code: authCode } =
+      await authenticateWritableRequest(req, activeSupabase);
     if (!user) {
-      return res.status(401).json({ error: authError || "Unauthorized" });
+      return res.status(authStatus || 401).json({
+        error: authError || "Unauthorized",
+        ...(authCode ? { code: authCode } : {}),
+      });
     }
 
     try {
@@ -149,9 +161,13 @@ function createAuthorityRouter({
   // Phase 4: Server-Derived Mastery & Achievement Reconciliation
   router.post("/reconcile-mastery", progressLimiter, async (req, res) => {
     const activeSupabase = getSupabase();
-    const { user, error: authError } = await authenticateRequest(req, activeSupabase);
+    const { user, error: authError, status: authStatus, code: authCode } =
+      await authenticateWritableRequest(req, activeSupabase);
     if (!user) {
-      return res.status(401).json({ error: authError || "Unauthorized" });
+      return res.status(authStatus || 401).json({
+        error: authError || "Unauthorized",
+        ...(authCode ? { code: authCode } : {}),
+      });
     }
 
     try {
@@ -182,9 +198,13 @@ function createAuthorityRouter({
   // Phase 4: Server-Derived Achievement Evaluation
   router.post("/achievements", progressLimiter, async (req, res) => {
     const activeSupabase = getSupabase();
-    const { user, error: authError } = await authenticateRequest(req, activeSupabase);
+    const { user, error: authError, status: authStatus, code: authCode } =
+      await authenticateWritableRequest(req, activeSupabase);
     if (!user) {
-      return res.status(401).json({ error: authError || "Unauthorized" });
+      return res.status(authStatus || 401).json({
+        error: authError || "Unauthorized",
+        ...(authCode ? { code: authCode } : {}),
+      });
     }
 
     try {

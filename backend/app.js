@@ -11,8 +11,18 @@ const { evaluateAndMintAchievements } = require('./services/achievementService')
 const { getCanonicalFrontendTopic } = require('./services/canonicalContentService');
 const { createAuthorityRouter } = require('./routes/authorityRoutes');
 const {
+  executeAccountDeletion,
+  isAccountDeletionLocked,
+} = require("./services/accountDeletionService");
+const {
+  initiateExternalDeletion,
+  confirmExternalDeletion,
+  getExternalDeletionStatus,
+} = require("./services/externalDeletionService");
+const {
   createCorsOptions,
   authenticateRequest,
+  authenticateWritableRequest,
   requireAdminAuth,
   createRateLimiter,
 } = require('./middleware/security');
@@ -29,6 +39,7 @@ const gradeLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: "To
 const eventsLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: "Too many learning-event batches." });
 const logsLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: "Too many log submissions." });
 const progressLimiter = createRateLimiter({ windowMs: 60_000, max: 120, message: "Too many progress updates." });
+const externalDeleteLimiter = createRateLimiter({ windowMs: 60_000, max: 10, message: "Too many deletion verification requests." });
 
 app.use(cors(createCorsOptions()));
 app.use(express.json({ limit: "100kb" }));
@@ -820,6 +831,12 @@ app.post(["/api/learning-events", "/api/analytics/events"], eventsLimiter, async
   try {
     const authUserId = await resolveUserId(req);
     if (!authUserId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({
+          error: "Account deletion is in progress",
+          code: "ACCOUNT_DELETION_FROZEN",
+        });
+      }
       return res.status(401).json({ error: "Unauthorized" });
     }
 
@@ -1380,11 +1397,19 @@ async function resolveTopicId(sid, cid, topicTitle) {
  * Returns null if unauthenticated or token invalid.
  */
 async function resolveUserId(req) {
+  const activeSupabase = app.locals.supabase || supabase;
+  if (!activeSupabase?.auth?.getUser) return null;
   const auth = req.headers.authorization || "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : null;
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : null;
   if (!token) return null;
-  const { data: { user }, error } = await supabase.auth.getUser(token);
+  const { data, error } = await activeSupabase.auth.getUser(token);
+  const user = data?.user;
   if (error || !user) return null;
+  const lockState = await isAccountDeletionLocked(activeSupabase, user.id);
+  if (lockState.locked) {
+    req.accountDeletionFrozen = true;
+    return null;
+  }
   return user.id;
 }
 const getUserId = resolveUserId;
@@ -1395,7 +1420,12 @@ const getUserId = resolveUserId;
 app.post("/api/mistakes", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthenticated" });
+    }
 
     const { sid, cid, topicTitle, questionIndex, questionText, correctAnswer, solution } = req.body || {};
     if (!sid || !cid || !topicTitle || questionIndex == null) {
@@ -1437,7 +1467,12 @@ app.post("/api/mistakes", async (req, res) => {
 app.patch("/api/mistakes/resolve", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthenticated" });
+    }
 
     const { sid, cid, topicTitle, questionIndex } = req.body || {};
     if (!sid || !cid || !topicTitle || questionIndex == null) {
@@ -1471,7 +1506,12 @@ app.patch("/api/mistakes/resolve", async (req, res) => {
 app.get("/api/mistakes", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthenticated" });
+    }
 
     const { data, error } = await supabase
       .from("user_mistakes")
@@ -1503,7 +1543,12 @@ app.get("/api/mistakes", async (req, res) => {
 app.post("/api/spaced-reviews", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthenticated" });
+    }
 
     const { sid, cid, topicTitle, nextReviewAt, intervalDays, easeFactor, repetitions } = req.body || {};
     if (!sid || !cid || !topicTitle || !nextReviewAt) {
@@ -1542,7 +1587,12 @@ app.post("/api/spaced-reviews", async (req, res) => {
 app.get("/api/spaced-reviews", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthenticated" });
+    }
 
     const { data, error } = await supabase
       .from("user_review_queue")
@@ -1567,7 +1617,12 @@ app.get("/api/spaced-reviews", async (req, res) => {
 app.post("/api/notes", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthenticated" });
+    }
 
     const { sid, cid, topicTitle, noteText } = req.body || {};
     if (!sid || !cid || !topicTitle) {
@@ -1602,7 +1657,12 @@ app.post("/api/notes", async (req, res) => {
 app.get("/api/notes/:sid/:cid/:topicTitle", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ note_text: "" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ note_text: "" });
+    }
 
     const { sid, cid, topicTitle } = req.params;
     const topicId = await resolveTopicId(sid, cid, decodeURIComponent(topicTitle));
@@ -1633,7 +1693,12 @@ app.get("/api/notes/:sid/:cid/:topicTitle", async (req, res) => {
 app.post("/api/enroll", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthenticated" });
+    }
 
     const { subjectId } = req.body || {};
     if (!subjectId) return res.status(400).json({ error: "subjectId is required" });
@@ -1659,7 +1724,12 @@ app.post("/api/enroll", async (req, res) => {
 app.get("/api/enrollments", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthenticated" });
+    }
 
     const { data, error } = await supabase
       .from("enrollments")
@@ -1682,8 +1752,14 @@ app.get("/api/enrollments", async (req, res) => {
 app.post("/api/progress", progressLimiter, async (req, res) => {
   try {
     const activeSupabase = app.locals.supabase || supabase;
-    const { user } = await authenticateRequest(req, activeSupabase);
-    if (!user) return res.status(401).json({ error: "Unauthenticated" });
+    const authRes = await authenticateWritableRequest(req, activeSupabase);
+    if (!authRes.user) {
+      return res.status(authRes.status || 401).json({
+        error: authRes.error || "Unauthenticated",
+        ...(authRes.code ? { code: authRes.code } : {}),
+      });
+    }
+    const user = authRes.user;
 
     const { sid, cid, topicTitle } = req.body || {};
     if (!sid || !cid || !topicTitle) {
@@ -1714,7 +1790,12 @@ app.post("/api/progress", progressLimiter, async (req, res) => {
 app.get("/api/progress", async (req, res) => {
   try {
     const userId = await resolveUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthenticated" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthenticated" });
+    }
 
     const { data: progressRows, error } = await supabase
       .from("progress")
@@ -1771,7 +1852,12 @@ app.get("/api/progress", async (req, res) => {
 app.get('/api/achievements', async (req, res) => {
   try {
     const userId = await getUserId(req);
-    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    if (!userId) {
+      if (req.accountDeletionFrozen) {
+        return res.status(403).json({ error: "Account deletion is in progress", code: "ACCOUNT_DELETION_FROZEN" });
+      }
+      return res.status(401).json({ error: "Unauthorized" });
+    }
 
     const { data, error } = await supabase
       .from('achievements')
@@ -1795,8 +1881,14 @@ app.get('/api/achievements', async (req, res) => {
 app.post('/api/achievements', async (req, res) => {
   try {
     const activeSupabase = app.locals.supabase || supabase;
-    const { user } = await authenticateRequest(req, activeSupabase);
-    if (!user) return res.status(401).json({ error: "Unauthorized" });
+    const authRes = await authenticateWritableRequest(req, activeSupabase);
+    if (!authRes.user) {
+      return res.status(authRes.status || 401).json({
+        error: authRes.error || "Unauthorized",
+        ...(authRes.code ? { code: authRes.code } : {}),
+      });
+    }
+    const user = authRes.user;
 
     const { achievementName } = req.body || {};
     if (!achievementName) {
@@ -1823,6 +1915,109 @@ app.post('/api/achievements', async (req, res) => {
   }
 });
 
+// DELETE /api/account — Permanent Account Deletion Lifecycle (Phase 2)
+// Derives userId strictly from verified JWT; freezes writes, deletes all
+// approved user-associated data, deletes auth identity, and verifies completion.
+app.delete("/api/account", progressLimiter, async (req, res) => {
+  const activeSupabase = app.locals.supabase || supabase;
+  const { user, error: authError } = await authenticateRequest(req, activeSupabase);
+  if (!user) {
+    return res.status(401).json({ error: authError || "Unauthorized" });
+  }
+
+  try {
+    const result = await executeAccountDeletion({
+      supabase: activeSupabase,
+      userId: user.id,
+      source: "in_app",
+    });
+    return res.status(200).json({
+      ok: true,
+      ...result,
+    });
+  } catch (err) {
+    if (err?.status === 401 || err?.status === 409 || err?.status === 503) {
+      return res.status(err.status).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.requestId ? { requestId: err.requestId } : {}),
+      });
+    }
+    return res.status(500).json({
+      error: "Failed to complete account deletion",
+      ...(err?.code ? { code: err.code } : {}),
+      ...(err?.deletionStatus ? { deletionStatus: err.deletionStatus } : {}),
+      ...(err?.requestId ? { requestId: err.requestId } : {}),
+    });
+  }
+});
+
+// External Account Deletion API Contract (Phase 2.10)
+app.post("/api/account/external-delete-request", externalDeleteLimiter, async (req, res) => {
+  const activeSupabase = app.locals.supabase || supabase;
+  try {
+    const result = await initiateExternalDeletion({
+      supabase: activeSupabase,
+      email: req.body?.email,
+      sendVerificationEmail: app.locals.externalDeletionMailer || null,
+    });
+    return res.status(202).json(result);
+  } catch (err) {
+    if (err?.status === 400 || err?.status === 503) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    logger.error("EXTERNAL_DELETE_INIT_ERROR", err);
+    return res.status(500).json({ error: "Unable to process deletion request" });
+  }
+});
+
+app.post("/api/account/external-delete-confirm", externalDeleteLimiter, async (req, res) => {
+  const activeSupabase = app.locals.supabase || supabase;
+  try {
+    const result = await confirmExternalDeletion({
+      supabase: activeSupabase,
+      token: req.body?.token,
+    });
+    return res.status(200).json({ ok: true, ...result });
+  } catch (err) {
+    if (err?.status === 400 || err?.status === 409 || err?.status === 503) {
+      return res.status(err.status).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
+    }
+    logger.error("EXTERNAL_DELETE_CONFIRM_ERROR", err);
+    return res.status(500).json({
+      error: "Failed to verify account deletion",
+      ...(err?.code ? { code: err.code } : {}),
+    });
+  }
+});
+
+app.get("/api/account/external-delete-status", externalDeleteLimiter, async (req, res) => {
+  const activeSupabase = app.locals.supabase || supabase;
+  try {
+    const auth = req.headers.authorization || "";
+    const bearerToken = auth.startsWith("Bearer ") ? auth.slice(7).trim() : null;
+    const statusToken = bearerToken || req.query?.statusToken || null;
+
+    const result = await getExternalDeletionStatus({
+      supabase: activeSupabase,
+      requestId: req.query?.requestId,
+      statusToken,
+    });
+    return res.status(200).json(result);
+  } catch (err) {
+    if (err?.status === 400 || err?.status === 401 || err?.status === 503) {
+      return res.status(err.status).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
+    }
+    return res.status(500).json({ error: "Unable to check deletion status" });
+  }
+});
+
 // Centralized safe error handler — never expose internal stack traces or DB secrets
 app.use((err, req, res, _next) => {
   if (err?.code === "CORS_ORIGIN_REJECTED") {
@@ -1844,6 +2039,7 @@ app.locals.rateLimiters = {
   eventsLimiter,
   logsLimiter,
   progressLimiter,
+  externalDeleteLimiter,
 };
 
 module.exports = app;

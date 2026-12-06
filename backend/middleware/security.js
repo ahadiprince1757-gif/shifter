@@ -9,8 +9,12 @@
  * - Payload validation helpers
  */
 
+const { isAccountDeletionLocked } = require("../services/accountDeletionService");
+
 const DEFAULT_PROD_ORIGINS = [
   "https://tixar-iota.vercel.app",
+  "https://localhost",
+  "capacitor://localhost",
 ];
 
 function isProductionEnv() {
@@ -196,10 +200,30 @@ function createRateLimiter({
   return middleware;
 }
 
+async function authenticateWritableRequest(req, supabaseClient) {
+  const auth = await authenticateRequest(req, supabaseClient);
+  if (!auth.user) {
+    return { user: null, error: auth.error, status: 401, code: "UNAUTHORIZED" };
+  }
+
+  const lockState = await isAccountDeletionLocked(supabaseClient, auth.user.id);
+  if (lockState.locked) {
+    return {
+      user: null,
+      error: "Account deletion is in progress or completed; writes are frozen",
+      status: 403,
+      code: "ACCOUNT_DELETION_FROZEN",
+    };
+  }
+
+  return { user: auth.user, error: null, status: 200, code: null };
+}
+
 module.exports = {
   getAllowedOrigins,
   createCorsOptions,
   authenticateRequest,
+  authenticateWritableRequest,
   isAdminUser,
   requireAdminAuth,
   createRateLimiter,

@@ -3,7 +3,6 @@
   "appName": "Tixar",
   "webDir": "frontend/dist",
   "server": {
-    "url": "https://tixar-iota.vercel.app",
-    "cleartext": true
+    "androidScheme": "https"
   }
 }

@@ -22,3 +22,8 @@ venv/
 
 # Database SQL scripts and migrations
 *.sql
+
+# Android release signing secrets
+*.jks
+*.keystore
+keystore.properties

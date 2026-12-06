@@ -16,10 +16,30 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            def keystorePropsFile = rootProject.file("keystore.properties")
+            def keystoreProps = new Properties()
+            if (keystorePropsFile.exists()) {
+                keystorePropsFile.withInputStream { keystoreProps.load(it) }
+            }
+            def storePath = keystoreProps.getProperty("storeFile") ?: System.getenv("TIXAR_KEYSTORE_PATH")
+            if (storePath) {
+                storeFile file(storePath)
+                storePassword keystoreProps.getProperty("storePassword") ?: System.getenv("TIXAR_KEYSTORE_PASSWORD")
+                keyAlias keystoreProps.getProperty("keyAlias") ?: System.getenv("TIXAR_KEY_ALIAS")
+                keyPassword keystoreProps.getProperty("keyPassword") ?: System.getenv("TIXAR_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }

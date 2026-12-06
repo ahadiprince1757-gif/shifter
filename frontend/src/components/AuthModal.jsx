@@ -4,6 +4,7 @@ import logger from "../utils/logger";
 import toast from "react-hot-toast";
 import { useAuth } from "../hooks/useAuth";
 import LegalModal from "./LegalModal";
+import { getAuthRedirectUrl } from "../utils/nativePlatform";
 
 export default function AuthModal({ isOpen, onClose }) {
   const { authReason, setAuthReason } = useAuth();
@@ -29,8 +30,7 @@ export default function AuthModal({ isOpen, onClose }) {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          // Dynamically redirect back to the current application origin
-          redirectTo: window.location.origin,
+          redirectTo: getAuthRedirectUrl(),
         },
       });
       if (error) throw error;
