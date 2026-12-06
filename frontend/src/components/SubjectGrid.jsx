@@ -90,27 +90,37 @@ function SubjectGrid({ curriculum, openSubject, mastered, onResume }) {
       {!nextAction && showResume && (
         <div
           style={{
-            margin: "0 20px 14px 20px",
-            paddingBottom: "14px",
+            margin: "0 20px 10px 20px",
+            paddingBottom: "10px",
             borderBottom: "1px solid var(--border-subtle, #e2e8f0)",
           }}
         >
-          <div className="type-meta" style={{ marginBottom: "var(--space-1)", textTransform: "uppercase", color: "var(--tixar-blue-core, #287ce0)" }}>
-            Pick up where you left off
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "16px" }}>
-            <div>
-              <h2 className="type-question" style={{ margin: "0 0 4px 0" }}>
-                {formatTitle(lastTopic.topic)}
-              </h2>
-              <div className="type-supporting">
-                {formatTitle(lastTopic.subjectLabel || lastTopic.subjectId)} · {formatTitle(lastTopic.chapterLabel || lastTopic.chapterId)}
-              </div>
-            </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+            <h2
+              className="type-question"
+              style={{
+                margin: 0,
+                fontSize: "15px",
+                lineHeight: 1.3,
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {formatTitle(lastTopic.topic)}
+            </h2>
             <button
               type="button"
               className="primary-action-btn"
-              style={{ width: "auto", minWidth: "112px", minHeight: "38px", padding: "8px 16px", fontSize: "14px" }}
+              style={{
+                width: "auto",
+                minWidth: "104px",
+                minHeight: "32px",
+                padding: "6px 14px",
+                fontSize: "13px",
+                flexShrink: 0,
+              }}
               onClick={() => onResume(lastTopic.subjectId, lastTopic.chapterId, lastTopic.topic)}
             >
               Continue →
