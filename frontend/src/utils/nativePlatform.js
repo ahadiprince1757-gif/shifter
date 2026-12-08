@@ -13,6 +13,23 @@ import { Browser } from "@capacitor/browser";
 
 export const NATIVE_APP_ID = "com.Tixar.app";
 export const NATIVE_AUTH_REDIRECT_URL = `${NATIVE_APP_ID}://auth-callback`;
+const AUTH_REQUEST_TIMEOUT_MS = 15000;
+
+async function withAuthTimeout(promise, label, timeoutMs = AUTH_REQUEST_TIMEOUT_MS) {
+  let timerId = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timerId = setTimeout(() => {
+          reject(new Error(`${label} timed out. Please check your internet connection and try again.`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
 
 export function isNativeCapacitor(
   win = typeof window !== "undefined" ? window : null
@@ -54,13 +71,16 @@ export async function startGoogleOAuth({
 
   const isNative = isNativeCapacitor(win);
 
-  const { data, error } = await supabaseClient.auth.signInWithOAuth({
-    provider: "google",
-    options: {
-      redirectTo: getAuthRedirectUrl(win),
-      ...(isNative ? { skipBrowserRedirect: true } : {}),
-    },
-  });
+  const { data, error } = await withAuthTimeout(
+    supabaseClient.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: getAuthRedirectUrl(win),
+        ...(isNative ? { skipBrowserRedirect: true } : {}),
+      },
+    }),
+    "Google sign-in"
+  );
 
   if (error) throw error;
 
@@ -120,8 +140,10 @@ export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
     code &&
     typeof supabaseClient.auth.exchangeCodeForSession === "function"
   ) {
-    const { data, error } =
-      await supabaseClient.auth.exchangeCodeForSession(code);
+    const { data, error } = await withAuthTimeout(
+      supabaseClient.auth.exchangeCodeForSession(code),
+      "Sign-in verification"
+    );
 
     if (error) {
       return {
@@ -150,10 +172,13 @@ export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
     refreshToken &&
     typeof supabaseClient.auth.setSession === "function"
   ) {
-    const { data, error } = await supabaseClient.auth.setSession({
-      access_token: accessToken,
-      refresh_token: refreshToken,
-    });
+    const { data, error } = await withAuthTimeout(
+      supabaseClient.auth.setSession({
+        access_token: accessToken,
+        refresh_token: refreshToken,
+      }),
+      "Session activation"
+    );
 
     if (error) {
       return {
@@ -216,6 +241,7 @@ export function registerNativeListeners({
   supabaseClient,
   navigate,
   onAuthHandled = null,
+  onAuthError = null,
   win = typeof window !== "undefined" ? window : null,
   doc = typeof document !== "undefined" ? document : null,
   appPlugin = App,
@@ -248,6 +274,9 @@ export function registerNativeListeners({
           "[Tixar Auth] Native callback was not processed:",
           result.reason
         );
+        if (typeof onAuthError === "function") {
+          onAuthError(result.reason);
+        }
         return;
       }
 
@@ -272,6 +301,9 @@ export function registerNativeListeners({
       }
     } catch (error) {
       console.error("[Tixar Auth] Callback processing failed:", error);
+      if (typeof onAuthError === "function") {
+        onAuthError(error?.message || "callback_processing_failed");
+      }
     } finally {
       processingUrls.delete(url);
     }

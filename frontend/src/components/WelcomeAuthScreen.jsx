@@ -17,6 +17,8 @@ export default function WelcomeAuthScreen() {
   const [legalDoc, setLegalDoc] = useState(null);
 
   const handleGoogleLogin = async () => {
+    if (loading) return;
+    setLoading(true);
     try {
       logger.action("GOOGLE_LOGIN_INITIATED");
       await startGoogleOAuth({ supabaseClient: supabase });
@@ -27,6 +29,8 @@ export default function WelcomeAuthScreen() {
       logger.error("GOOGLE_LOGIN", err);
       logger.auth("failed", "GOOGLE_LOGIN", { errorMessage: err.message });
       toast.error(`Google Login failed: ${err.message}`);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -133,6 +137,7 @@ export default function WelcomeAuthScreen() {
             <button
               className="oauth-btn google-btn"
               onClick={handleGoogleLogin}
+              disabled={loading}
               style={{ width: "100%", justifyContent: "center" }}
             >
               <svg viewBox="0 0 24 24" width="18" height="18">

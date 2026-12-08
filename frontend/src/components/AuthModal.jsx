@@ -25,6 +25,8 @@ export default function AuthModal({ isOpen, onClose }) {
   };
 
   const handleGoogleLogin = async () => {
+    if (loading) return;
+    setLoading(true);
     try {
       logger.action("GOOGLE_LOGIN_INITIATED");
       await startGoogleOAuth({ supabaseClient: supabase });
@@ -35,6 +37,8 @@ export default function AuthModal({ isOpen, onClose }) {
       logger.error("GOOGLE_LOGIN", err);
       logger.auth("failed", "GOOGLE_LOGIN", { errorMessage: err.message });
       toast.error(`Google Login failed: ${err.message}`);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -154,6 +158,7 @@ export default function AuthModal({ isOpen, onClose }) {
               <button
                 className="oauth-btn google-btn"
                 onClick={handleGoogleLogin}
+                disabled={loading}
               >
                 <svg viewBox="0 0 24 24" width="18" height="18">
                   <path

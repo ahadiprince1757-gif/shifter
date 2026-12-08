@@ -188,6 +188,9 @@ export function AuthProvider({ children }) {
           }
         }
       },
+      onAuthError: (reason) => {
+        toast.error(`Sign-in could not complete (${reason || "network error"}). Please try again.`);
+      },
     });
 
     return () => {
