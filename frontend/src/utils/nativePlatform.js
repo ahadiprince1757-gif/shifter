@@ -1,34 +1,85 @@
+
+import { App } from "@capacitor/app";
+import { Browser } from "@capacitor/browser";
+
 /**
  * Native Capacitor Platform Utilities (Phase 3)
  *
  * Handles:
- * - Native OAuth / Magic Link redirect URL (`com.Tixar.app://auth-callback`)
- * - Validated deep-link auth callback parsing & Supabase session restoration
- * - Android hardware Back button routing (overlays -> router back -> root exit)
+ * - Native OAuth / Magic Link redirects
+ * - Validated Supabase callback processing
+ * - Android hardware Back button routing
  */
 
 export const NATIVE_APP_ID = "com.Tixar.app";
 export const NATIVE_AUTH_REDIRECT_URL = `${NATIVE_APP_ID}://auth-callback`;
 
-export function isNativeCapacitor(win = typeof window !== "undefined" ? window : null) {
+export function isNativeCapacitor(
+  win = typeof window !== "undefined" ? window : null
+) {
   if (!win?.Capacitor) return false;
+
   if (typeof win.Capacitor.isNativePlatform === "function") {
     return Boolean(win.Capacitor.isNativePlatform());
   }
-  return win.Capacitor.platform === "android" || win.Capacitor.platform === "ios";
+
+  return (
+    win.Capacitor.platform === "android" ||
+    win.Capacitor.platform === "ios"
+  );
 }
 
-export function getAuthRedirectUrl(win = typeof window !== "undefined" ? window : null) {
+export function getAuthRedirectUrl(
+  win = typeof window !== "undefined" ? window : null
+) {
   if (isNativeCapacitor(win)) {
     return NATIVE_AUTH_REDIRECT_URL;
   }
+
   return win?.location?.origin || "https://tixar-iota.vercel.app";
 }
 
 /**
- * Parses and validates an incoming OAuth / Magic Link callback URL and exchanges
- * it with Supabase. Rejects arbitrary URLs that do not match Tixar's callback
- * scheme/origin or lack valid Supabase auth parameters.
+ * Starts Google OAuth using the native system browser on Capacitor
+ * and the normal Supabase redirect flow on the web.
+ */
+export async function startGoogleOAuth({
+  supabaseClient,
+  win = typeof window !== "undefined" ? window : null,
+  browserPlugin = Browser,
+} = {}) {
+  if (!supabaseClient?.auth?.signInWithOAuth) {
+    throw new Error("Supabase authentication is unavailable.");
+  }
+
+  const isNative = isNativeCapacitor(win);
+
+  const { data, error } = await supabaseClient.auth.signInWithOAuth({
+    provider: "google",
+    options: {
+      redirectTo: getAuthRedirectUrl(win),
+      ...(isNative ? { skipBrowserRedirect: true } : {}),
+    },
+  });
+
+  if (error) throw error;
+
+  if (isNative) {
+    if (!data?.url) {
+      throw new Error("Supabase did not return a Google OAuth URL.");
+    }
+
+    if (typeof browserPlugin?.open !== "function") {
+      throw new Error("Capacitor Browser is unavailable.");
+    }
+
+    await browserPlugin.open({ url: data.url });
+  }
+
+  return data;
+}
+/**
+ * Validates and processes an incoming Supabase OAuth / Magic Link callback.
  */
 export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
   if (!rawUrl || typeof rawUrl !== "string" || !supabaseClient?.auth) {
@@ -36,6 +87,7 @@ export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
   }
 
   let parsed;
+
   try {
     parsed = new URL(rawUrl);
   } catch {
@@ -45,48 +97,86 @@ export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
   const isAllowedCustomScheme =
     parsed.protocol.toLowerCase() === `${NATIVE_APP_ID.toLowerCase()}:` &&
     parsed.host.toLowerCase() === "auth-callback";
+
   const isAllowedHttpsOrigin =
     parsed.protocol === "https:" &&
-    (parsed.origin === "https://tixar-iota.vercel.app" || parsed.origin === "https://localhost");
+    (
+      parsed.origin === "https://tixar-iota.vercel.app" ||
+      parsed.origin === "https://localhost"
+    );
 
   if (!isAllowedCustomScheme && !isAllowedHttpsOrigin) {
     return { handled: false, reason: "untrusted_callback_origin" };
   }
 
   const queryParams = new URLSearchParams(parsed.search || "");
-  const hashStr = String(parsed.hash || "").replace(/^#/, "");
-  const hashParams = new URLSearchParams(hashStr);
+  const hashParams = new URLSearchParams(
+    String(parsed.hash || "").replace(/^#/, "")
+  );
 
   const code = queryParams.get("code");
-  if (code && typeof supabaseClient.auth.exchangeCodeForSession === "function") {
-    const { data, error } = await supabaseClient.auth.exchangeCodeForSession(code);
+
+  if (
+    code &&
+    typeof supabaseClient.auth.exchangeCodeForSession === "function"
+  ) {
+    const { data, error } =
+      await supabaseClient.auth.exchangeCodeForSession(code);
+
     if (error) {
-      return { handled: false, reason: error.message || "code_exchange_failed" };
+      return {
+        handled: false,
+        reason: error.message || "code_exchange_failed",
+      };
     }
-    return { handled: true, mode: "pkce", session: data?.session || null };
+
+    return {
+      handled: true,
+      mode: "pkce",
+      session: data?.session || null,
+    };
   }
 
-  const accessToken = hashParams.get("access_token") || queryParams.get("access_token");
-  const refreshToken = hashParams.get("refresh_token") || queryParams.get("refresh_token");
-  if (accessToken && refreshToken && typeof supabaseClient.auth.setSession === "function") {
+  const accessToken =
+    hashParams.get("access_token") ||
+    queryParams.get("access_token");
+
+  const refreshToken =
+    hashParams.get("refresh_token") ||
+    queryParams.get("refresh_token");
+
+  if (
+    accessToken &&
+    refreshToken &&
+    typeof supabaseClient.auth.setSession === "function"
+  ) {
     const { data, error } = await supabaseClient.auth.setSession({
       access_token: accessToken,
       refresh_token: refreshToken,
     });
+
     if (error) {
-      return { handled: false, reason: error.message || "set_session_failed" };
+      return {
+        handled: false,
+        reason: error.message || "set_session_failed",
+      };
     }
-    return { handled: true, mode: "token", session: data?.session || null };
+
+    return {
+      handled: true,
+      mode: "token",
+      session: data?.session || null,
+    };
   }
 
   return { handled: false, reason: "missing_auth_credentials" };
 }
 
 /**
- * Handles Android hardware Back button press according to Tixar priority:
- * 1. Close any open modal / alertdialog / search overlay
- * 2. Navigate back if not on a root screen (/subjects or /welcome)
- * 3. Exit app when on root screen
+ * Handles Android hardware Back button priority:
+ * 1. Close an open overlay
+ * 2. Navigate back where possible
+ * 3. Exit at root
  */
 export function handleNativeBackPress({
   pathname = "/",
@@ -101,65 +191,157 @@ export function handleNativeBackPress({
     return "closed_overlay";
   }
 
-  const isRootRoute = pathname === "/" || pathname === "/subjects" || pathname === "/welcome";
+  const isRootRoute =
+    pathname === "/" ||
+    pathname === "/subjects" ||
+    pathname === "/welcome";
+
   if (!isRootRoute && canGoBack) {
     if (typeof navigateBack === "function") navigateBack();
     return "navigated_back";
   }
 
   if (typeof exitApp === "function") exitApp();
+
   return "exited_app";
 }
 
 /**
- * Registers Capacitor `appUrlOpen` and `backButton` listeners when running natively.
+ * Registers Capacitor 8 listeners.
+ *
+ * Returns a synchronous cleanup function while listener registration
+ * and removal are handled asynchronously.
  */
 export function registerNativeListeners({
   supabaseClient,
   navigate,
   win = typeof window !== "undefined" ? window : null,
   doc = typeof document !== "undefined" ? document : null,
+  appPlugin = App,
+  browserPlugin = Browser,
 } = {}) {
-  const appPlugin = win?.Capacitor?.Plugins?.App;
-  if (!appPlugin || typeof appPlugin.addListener !== "function") {
+  if (!isNativeCapacitor(win) || !appPlugin?.addListener) {
     return () => {};
   }
 
-  const cleanups = [];
+  let disposed = false;
+  let urlSub = null;
+  let backSub = null;
 
-  const urlSub = appPlugin.addListener("appUrlOpen", async ({ url }) => {
-    await handleAuthCallbackUrl(url, supabaseClient);
-  });
-  if (urlSub && typeof urlSub.remove === "function") {
-    cleanups.push(() => urlSub.remove());
-  }
+  // Prevent duplicate and concurrent processing of callback URLs.
+  const processedUrls = new Set();
+  const processingUrls = new Set();
 
-  const backSub = appPlugin.addListener("backButton", ({ canGoBack }) => {
-    const openDialog = doc?.querySelector?.(
-      '[role="dialog"], [role="alertdialog"], .modal-overlay, .search-overlay--open'
-    );
-    handleNativeBackPress({
-      pathname: win?.location?.pathname || "/",
-      canGoBack: Boolean(canGoBack) || (win?.history?.length || 0) > 1,
-      hasOpenOverlay: Boolean(openDialog),
-      closeOverlay: () => {
-        win?.dispatchEvent?.(new KeyboardEvent("keydown", { key: "Escape" }));
-      },
-      navigateBack: () => navigate(-1),
-      exitApp: () => appPlugin.exitApp?.(),
-    });
-  });
-  if (backSub && typeof backSub.remove === "function") {
-    cleanups.push(() => backSub.remove());
-  }
+  const processCallback = async (url) => {
+    if (!url || processedUrls.has(url) || processingUrls.has(url)) {
+      return;
+    }
 
-  return () => {
-    for (const fn of cleanups) {
-      try {
-        fn();
-      } catch {
-        // Ignore listener cleanup errors
+    processingUrls.add(url);
+
+    try {
+      const result = await handleAuthCallbackUrl(url, supabaseClient);
+
+      if (!result.handled) {
+        console.warn(
+          "[Tixar Auth] Native callback was not processed:",
+          result.reason
+        );
+        return;
       }
+
+      processedUrls.add(url);
+
+      console.info(
+        "[Tixar Auth] Native callback processed:",
+        result.mode
+      );
+
+      try {
+        await browserPlugin?.close?.();
+      } catch (error) {
+        console.warn(
+          "[Tixar Auth] Could not close OAuth browser:",
+          error
+        );
+      }
+    } catch (error) {
+      console.error("[Tixar Auth] Callback processing failed:", error);
+    } finally {
+      processingUrls.delete(url);
     }
   };
+  const registerListeners = async () => {
+    try {
+      urlSub = await appPlugin.addListener(
+        "appUrlOpen",
+        async ({ url } = {}) => {
+          await processCallback(url);
+        }
+      );
+
+      backSub = await appPlugin.addListener(
+        "backButton",
+        ({ canGoBack } = {}) => {
+          const openDialog = doc?.querySelector?.(
+            '[role="dialog"], [role="alertdialog"], .modal-overlay, .search-overlay--open'
+          );
+
+          handleNativeBackPress({
+            pathname: win?.location?.pathname || "/",
+            canGoBack:
+              Boolean(canGoBack) ||
+              (win?.history?.length || 0) > 1,
+            hasOpenOverlay: Boolean(openDialog),
+            closeOverlay: () => {
+              if (typeof KeyboardEvent !== "undefined") {
+                win?.dispatchEvent?.(
+                  new KeyboardEvent("keydown", { key: "Escape" })
+                );
+              }
+            },
+            navigateBack: () => navigate?.(-1),
+            exitApp: () => appPlugin.exitApp?.(),
+          });
+        }
+      );
+
+      // If cleanup happened while listeners were registering,
+      // immediately remove the newly registered listeners.
+      if (disposed) {
+        await urlSub?.remove?.();
+        await backSub?.remove?.();
+        return;
+      }
+
+      // Also handle a deep link that launched a completely closed app.
+      if (typeof appPlugin.getLaunchUrl === "function") {
+        const launch = await appPlugin.getLaunchUrl();
+
+        if (!disposed && launch?.url) {
+          await processCallback(launch.url);
+        }
+      }
+    } catch (error) {
+      console.error(
+        "[Tixar Native] Listener registration failed:",
+        error
+      );
+    }
+  };
+
+  void registerListeners();
+
+  return () => {
+    disposed = true;
+
+    Promise.resolve(urlSub?.remove?.()).catch((error) => {
+      console.warn("[Tixar Native] URL listener cleanup failed:", error);
+    });
+
+    Promise.resolve(backSub?.remove?.()).catch((error) => {
+      console.warn("[Tixar Native] Back listener cleanup failed:", error);
+    });
+  };
 }
+

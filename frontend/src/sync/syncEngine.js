@@ -71,43 +71,43 @@ class SyncEngine {
   async syncAll(options = {}) {
     const { force = false, minIntervalMs = 5 * 60 * 1000 } = options;
 
+    // Lock before any awaited preparation. Previously the lock was set only
+    // after seedFromStatic() and the connectivity wait, allowing the app mount
+    // and network monitor to run startup preparation concurrently.
     if (this.isSyncing) return;
-
-    // Always seed from static first so the UI is never blank
-    await this.seedFromStatic();
-
-    if (!navigator.onLine) return;
-
-    // If network status is CHECKING, wait up to 5s for connectivity check to complete
-    if (networkService.status === "CHECKING") {
-      await networkService.waitForOnline(5000);
-    }
-
-    if (!networkService.isOnline) return;
-
-    // Staleness guard: NEVER skip syncAll if pending user-scoped outbox or legacy queue items exist (P0-4 fix)
-    if (!force) {
-      try {
-        const activeUserId = getActiveUserId();
-        const hasPending = await outboxWorker.hasPendingWork(activeUserId);
-        if (!hasPending) {
-          const meta = await db.sync_metadata.get("curriculum");
-          if (meta?.last_synced_at && (Date.now() - meta.last_synced_at < minIntervalMs)) {
-            return; // Curriculum is fresh and zero pending delivery work exists
-          }
-        }
-      } catch (e) {
-        // Fall back to normal sync on check failure
-      }
-    }
-
     this.isSyncing = true;
 
     try {
-      // 1. Process UP sync (user-scoped outbox + safe legacy queue migration)
-      await this.pushUpSync();
+      // Always prepare lightweight local curriculum metadata first.
+      await this.seedFromStatic();
 
-      // 2. Process DOWN sync (server changes pulled to local)
+      if (!navigator.onLine) return;
+
+      // If network status is CHECKING, wait up to 5s for connectivity check to complete.
+      if (networkService.status === "CHECKING") {
+        await networkService.waitForOnline(5000);
+      }
+
+      if (!networkService.isOnline) return;
+
+      // Never skip sync when pending user-scoped outbox or legacy queue items exist.
+      if (!force) {
+        try {
+          const activeUserId = getActiveUserId();
+          const hasPending = await outboxWorker.hasPendingWork(activeUserId);
+          if (!hasPending) {
+            const meta = await db.sync_metadata.get("curriculum");
+            if (meta?.last_synced_at && (Date.now() - meta.last_synced_at < minIntervalMs)) {
+              return;
+            }
+          }
+        } catch (e) {
+          // Fall back to normal sync on check failure.
+        }
+      }
+
+      // Process UP sync, then pull server changes down to local storage.
+      await this.pushUpSync();
       await this.pullDownSync();
     } catch (error) {
       if (isNetworkError(error)) {

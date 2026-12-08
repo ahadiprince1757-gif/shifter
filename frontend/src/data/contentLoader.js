@@ -113,41 +113,31 @@ export async function seedSubjectTopics(subjectId) {
 export async function seedBundledTopics(force = false) {
   try {
     const meta = await db.sync_metadata.get("content_version").catch(() => null);
-    const existingCount = await db.topics.count().catch(() => 0);
 
-    // Keep Dexie curriculum table aligned with canonical subjects and chapters on startup
+    // Keep only lightweight curriculum metadata ready at startup.
     const canonical = staticCurriculum.filter((s) => ACTIVE_SUBJECT_IDS.includes(s.id));
-    await curriculumRepo.upsertBatch(canonical.map((c) => ({ ...c, is_deleted: false }))).catch(() => {});
+    await curriculumRepo.upsertBatch(
+      canonical.map((c) => ({ ...c, is_deleted: false }))
+    ).catch(() => {});
 
-    // If already seeded at current content version and has content, skip
-    if (!force && meta?.version === CONTENT_VERSION && existingCount >= 390) {
-      return { skipped: true, count: existingCount };
-    }
-
-    const loadedArrays = await Promise.all(
-      Object.keys(SUBJECT_TOPIC_LOADERS).map((sid) => loadSubjectTopics(sid))
-    );
-    const allTopics = loadedArrays.flat().filter(Boolean);
-
-    if (allTopics.length > 0) {
-      // Remove any deprecated/orphan topics no longer in the static bundle
-      const validIds = new Set(allTopics.map((t) => t.id));
-      const currentStored = await db.topics.toArray().catch(() => []);
-      const orphans = currentStored.filter((t) => !validIds.has(t.id));
-      if (orphans.length > 0) {
-        await db.topics.bulkDelete(orphans.map((t) => t.id)).catch(() => {});
-      }
-
-      await db.topics.bulkPut(allTopics);
-
+    // Subject content is already packaged in the APK. Importing all six large
+    // subject bundles here makes a fresh Android launch parse and write the
+    // entire content library before the learner has opened a topic.
+    //
+    // Invalidate only the old topic cache when the content version changes.
+    // getBundledTopic() then loads the required subject bundle on demand, and
+    // prefetchTopic() caches only the topic the learner actually opens.
+    if (force || meta?.version !== CONTENT_VERSION) {
+      await db.topics.clear();
       await db.sync_metadata.put({
         table_name: "content_version",
         version: CONTENT_VERSION,
         last_synced_at: Date.now(),
       });
+      return { skipped: false, count: 0, lazy: true };
     }
 
-    return { skipped: false, count: allTopics.length };
+    return { skipped: true, count: 0, lazy: true };
   } catch (err) {
     console.debug("[ContentLoader] Seeding note:", err.message || err);
     return { error: err };

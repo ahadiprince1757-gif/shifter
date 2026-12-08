@@ -5,7 +5,7 @@ import logger from "../utils/logger";
 import toast from "react-hot-toast";
 import LegalModal from "./LegalModal";
 import InstallBanner from "./InstallBanner";
-import { getAuthRedirectUrl } from "../utils/nativePlatform";
+import { getAuthRedirectUrl, startGoogleOAuth } from "../utils/nativePlatform";
 
 export default function WelcomeAuthScreen() {
   const navigate = useNavigate();
@@ -19,14 +19,10 @@ export default function WelcomeAuthScreen() {
   const handleGoogleLogin = async () => {
     try {
       logger.action("GOOGLE_LOGIN_INITIATED");
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: getAuthRedirectUrl(),
-        },
-      });
-      if (error) throw error;
-      logger.auth("success", "GOOGLE_LOGIN");
+      await startGoogleOAuth({ supabaseClient: supabase });
+      // Opening the OAuth browser is not proof of authentication. The auth
+      // state listener records the completed sign-in after the callback.
+      logger.action("GOOGLE_OAUTH_BROWSER_OPENED");
     } catch (err) {
       logger.error("GOOGLE_LOGIN", err);
       logger.auth("failed", "GOOGLE_LOGIN", { errorMessage: err.message });

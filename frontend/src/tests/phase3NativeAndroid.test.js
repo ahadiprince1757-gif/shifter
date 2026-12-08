@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +6,8 @@ import {
   NATIVE_AUTH_REDIRECT_URL,
   isNativeCapacitor,
   getAuthRedirectUrl,
+  startGoogleOAuth,
+  registerNativeListeners,
   handleAuthCallbackUrl,
   handleNativeBackPress,
 } from "../utils/nativePlatform.js";
@@ -28,6 +30,121 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(getAuthRedirectUrl(webWin)).toBe("https://tixar-iota.vercel.app");
   });
 
+  it("opens the system browser for native Google OAuth", async () => {
+    const signInWithOAuth = vi.fn(async () => ({
+      data: { url: "https://example.supabase.co/auth/v1/authorize?provider=google" },
+      error: null,
+    }));
+    const open = vi.fn(async () => {});
+
+    const result = await startGoogleOAuth({
+      supabaseClient: { auth: { signInWithOAuth } },
+      win: {
+        Capacitor: { isNativePlatform: () => true, platform: "android" },
+        location: { origin: "https://localhost" },
+      },
+      browserPlugin: { open },
+    });
+
+    expect(signInWithOAuth).toHaveBeenCalledWith({
+      provider: "google",
+      options: {
+        redirectTo: NATIVE_AUTH_REDIRECT_URL,
+        skipBrowserRedirect: true,
+      },
+    });
+    expect(open).toHaveBeenCalledWith({ url: result.url });
+  });
+
+  it("keeps the normal redirect flow for web Google OAuth", async () => {
+    const signInWithOAuth = vi.fn(async () => ({
+      data: { url: "https://example.supabase.co/auth/v1/authorize?provider=google" },
+      error: null,
+    }));
+    const open = vi.fn();
+
+    await startGoogleOAuth({
+      supabaseClient: { auth: { signInWithOAuth } },
+      win: { location: { origin: "https://tixar-iota.vercel.app" } },
+      browserPlugin: { open },
+    });
+
+    expect(signInWithOAuth).toHaveBeenCalledWith({
+      provider: "google",
+      options: {
+        redirectTo: "https://tixar-iota.vercel.app",
+      },
+    });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("closes the browser after a successful callback and allows retry after failure", async () => {
+    let exchangeAttempts = 0;
+    const handlers = {};
+    const close = vi.fn(async () => {});
+
+    const supabaseClient = {
+      auth: {
+        async exchangeCodeForSession() {
+          exchangeAttempts += 1;
+
+          if (exchangeAttempts === 1) {
+            return {
+              data: { session: null },
+              error: { message: "Temporary exchange failure" },
+            };
+          }
+
+          return {
+            data: { session: { user: { id: "u1" } } },
+            error: null,
+          };
+        },
+      },
+    };
+
+    const appPlugin = {
+      async addListener(event, callback) {
+        handlers[event] = callback;
+        return { remove: vi.fn() };
+      },
+      async getLaunchUrl() {
+        return { url: null };
+      },
+    };
+
+    const cleanup = registerNativeListeners({
+      supabaseClient,
+      win: {
+        Capacitor: { isNativePlatform: () => true, platform: "android" },
+        location: { origin: "https://localhost", pathname: "/" },
+        history: { length: 1 },
+      },
+      doc: null,
+      appPlugin,
+      browserPlugin: { close },
+    });
+
+    await vi.waitFor(() => {
+      expect(handlers.appUrlOpen).toBeTypeOf("function");
+    });
+
+    const callback = {
+      url: "com.Tixar.app://auth-callback?code=retry_test",
+    };
+
+    await handlers.appUrlOpen(callback);
+
+    expect(exchangeAttempts).toBe(1);
+    expect(close).not.toHaveBeenCalled();
+
+    await handlers.appUrlOpen(callback);
+
+    expect(exchangeAttempts).toBe(2);
+    expect(close).toHaveBeenCalledTimes(1);
+
+    cleanup();
+  });
   it("validates OAuth/Magic Link callback URLs and rejects untrusted origins or missing credentials", async () => {
     let exchangedCode = null;
     let setSessionTokens = null;
