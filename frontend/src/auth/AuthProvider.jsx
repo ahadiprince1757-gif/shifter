@@ -99,9 +99,9 @@ export function AuthProvider({ children }) {
 
         if (pendingSubject) {
           sessionStorage.removeItem("tixar_pending_subject");
-          setTimeout(() => navigate(`/subjects/${pendingSubject}`), 100);
+          navigate(`/subjects/${pendingSubject}`, { replace: true });
         } else if (isOnLanding) {
-          setTimeout(() => navigate("/subjects"), 100);
+          navigate("/subjects", { replace: true });
         }
         setShowAuthModal(false);
       };
@@ -179,12 +179,12 @@ export function AuthProvider({ children }) {
           const pendingSubject = sessionStorage.getItem("tixar_pending_subject");
           if (pendingSubject) {
             sessionStorage.removeItem("tixar_pending_subject");
-            setTimeout(() => navigate(`/subjects/${pendingSubject}`), 100);
+            navigate(`/subjects/${pendingSubject}`, { replace: true });
           } else if (
             window.location.pathname === "/" ||
             window.location.pathname === "/welcome"
           ) {
-            setTimeout(() => navigate("/subjects"), 100);
+            navigate("/subjects", { replace: true });
           }
         }
       },
