@@ -262,4 +262,67 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(buildGradle).toContain("shrinkResources true");
     expect(buildGradle).toContain("signingConfigs");
   });
+
+  it("configures Supabase PKCE, AuthModal native redirect, and AuthProvider onAuthHandled wiring", () => {
+    const supabaseSrc = fs.readFileSync(
+      path.join(repoRoot, "frontend/src/supabase.js"),
+      "utf8"
+    );
+    expect(supabaseSrc).toContain('flowType: "pkce"');
+    expect(supabaseSrc).toContain("detectSessionInUrl: true");
+    expect(supabaseSrc).toContain("persistSession: true");
+    expect(supabaseSrc).toContain("autoRefreshToken: true");
+
+    const authModalSrc = fs.readFileSync(
+      path.join(repoRoot, "frontend/src/components/AuthModal.jsx"),
+      "utf8"
+    );
+    expect(authModalSrc).toContain("emailRedirectTo: getAuthRedirectUrl()");
+    expect(authModalSrc).not.toContain("emailRedirectTo: window.location.origin");
+
+    const authProviderSrc = fs.readFileSync(
+      path.join(repoRoot, "frontend/src/auth/AuthProvider.jsx"),
+      "utf8"
+    );
+    expect(authProviderSrc).toContain("onAuthHandled:");
+    expect(authProviderSrc).toContain('event === "SIGNED_IN"');
+    expect(authProviderSrc).toContain('event !== "TOKEN_REFRESHED"');
+  });
+
+  it("invokes onAuthHandled on cold-start getLaunchUrl callback", async () => {
+    const handledResults = [];
+    let closedCount = 0;
+    const mockAppPlugin = {
+      addListener: async () => ({ remove: async () => {} }),
+      getLaunchUrl: async () => ({ url: "com.Tixar.app://auth-callback?code=cold_pkce_99" }),
+    };
+    const mockSupabase = {
+      auth: {
+        exchangeCodeForSession: async (code) => ({
+          data: { session: { access_token: "tok", user: { id: `user_${code}` } } },
+          error: null,
+        }),
+      },
+    };
+
+    const cleanup = registerNativeListeners({
+      supabaseClient: mockSupabase,
+      navigate: () => {},
+      onAuthHandled: async (res) => {
+        handledResults.push(res);
+      },
+      win: { Capacitor: { isNativePlatform: () => true, platform: "android" }, location: { pathname: "/welcome" } },
+      doc: { querySelector: () => null },
+      appPlugin: mockAppPlugin,
+      browserPlugin: { close: async () => { closedCount++; } },
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+    cleanup();
+
+    expect(handledResults.length).toBe(1);
+    expect(handledResults[0].handled).toBe(true);
+    expect(handledResults[0].mode).toBe("pkce");
+    expect(closedCount).toBe(1);
+  });
 });

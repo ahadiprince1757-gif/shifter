@@ -215,6 +215,7 @@ export function handleNativeBackPress({
 export function registerNativeListeners({
   supabaseClient,
   navigate,
+  onAuthHandled = null,
   win = typeof window !== "undefined" ? window : null,
   doc = typeof document !== "undefined" ? document : null,
   appPlugin = App,
@@ -264,6 +265,10 @@ export function registerNativeListeners({
           "[Tixar Auth] Could not close OAuth browser:",
           error
         );
+      }
+
+      if (typeof onAuthHandled === "function") {
+        await onAuthHandled(result);
       }
     } catch (error) {
       console.error("[Tixar Auth] Callback processing failed:", error);

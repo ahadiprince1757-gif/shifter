@@ -15,7 +15,14 @@ let currentSession = null;
 
 if (hasValidConfig) {
   try {
-    supabaseInstance = createClient(supabaseUrl, supabaseAnonKey);
+    supabaseInstance = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        flowType: "pkce",
+        detectSessionInUrl: true,
+        persistSession: true,
+        autoRefreshToken: true,
+      },
+    });
     
     // Listen for auth state changes to keep currentSession updated
     supabaseInstance.auth.onAuthStateChange((_event, session) => {

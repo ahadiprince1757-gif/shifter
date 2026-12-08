@@ -4,7 +4,7 @@ import logger from "../utils/logger";
 import toast from "react-hot-toast";
 import { useAuth } from "../hooks/useAuth";
 import LegalModal from "./LegalModal";
-import { startGoogleOAuth } from "../utils/nativePlatform";
+import { getAuthRedirectUrl, startGoogleOAuth } from "../utils/nativePlatform";
 
 export default function AuthModal({ isOpen, onClose }) {
   const { authReason, setAuthReason } = useAuth();
@@ -73,7 +73,7 @@ export default function AuthModal({ isOpen, onClose }) {
             data: {
               full_name: fullName || email.split("@")[0],
             },
-            emailRedirectTo: window.location.origin,
+            emailRedirectTo: getAuthRedirectUrl(),
           },
         });
         if (error) throw error;

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "../supabase";
 import toast from "react-hot-toast";
@@ -42,6 +42,8 @@ export function AuthProvider({ children }) {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authReason, setAuthReason] = useState(null);
   const navigate = useNavigate();
+  const nativeAuthHandledRef = useRef(false);
+  const lastWelcomedUserIdRef = useRef(null);
 
   const openAuthWithReason = (reason) => {
     setAuthReason(reason);
@@ -52,7 +54,7 @@ export function AuthProvider({ children }) {
     // Try to get the live session from Supabase (may fail if offline — that's OK,
     // we already have the cached session in state above).
     supabase.auth.getSession()
-      .then(async ({ data: { session: existingSession } }) => {
+      .then(async ({ data: { session: existingSession }, error }) => {
         if (existingSession) {
           const prevUserId = localStorage.getItem(CURRENT_USER_ID_KEY);
           const newUserId = existingSession.user?.id;
@@ -65,6 +67,10 @@ export function AuthProvider({ children }) {
           }
           setSession(existingSession);
           cacheSession(existingSession);
+        } else if (!error && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+          // Online check confirmed no active Supabase session — clear stale cached session
+          cacheSession(null);
+          setSession(null);
         }
         setSessionLoading(false);
       })
@@ -77,7 +83,28 @@ export function AuthProvider({ children }) {
     // Active auth state listener
     let subscription;
     try {
-      let isInitialCall = true;
+      const completeLoginNavigation = (activeSession) => {
+        const uid = activeSession?.user?.id || null;
+        if (uid && lastWelcomedUserIdRef.current !== uid) {
+          lastWelcomedUserIdRef.current = uid;
+          toast.success(
+            `Welcome! Logged in as ${activeSession.user.user_metadata?.full_name || activeSession.user.email}`
+          );
+        }
+
+        const pendingSubject = sessionStorage.getItem("tixar_pending_subject");
+        const isOnLanding =
+          window.location.pathname === "/" ||
+          window.location.pathname === "/welcome";
+
+        if (pendingSubject) {
+          sessionStorage.removeItem("tixar_pending_subject");
+          setTimeout(() => navigate(`/subjects/${pendingSubject}`), 100);
+        } else if (isOnLanding) {
+          setTimeout(() => navigate("/subjects"), 100);
+        }
+        setShowAuthModal(false);
+      };
 
       const result = supabase.auth.onAuthStateChange(async (event, newSession) => {
         const prevUserId = localStorage.getItem(CURRENT_USER_ID_KEY);
@@ -95,33 +122,29 @@ export function AuthProvider({ children }) {
           setSessionLoading(false);
           cacheSession(newSession);
 
-          const isAuthCallback =
+          const isWebAuthCallback =
             window.location.hash.includes("access_token=") ||
             window.location.search.includes("code=");
-          const isOnLanding =
-            window.location.pathname === "/" ||
-            window.location.pathname === "/welcome";
 
-          setTimeout(() => {
-            window.history.replaceState({}, document.title, window.location.pathname);
-          }, 500);
+          if (isWebAuthCallback) {
+            setTimeout(() => {
+              window.history.replaceState({}, document.title, window.location.pathname);
+            }, 500);
+          }
 
-          if (!isInitialCall || isAuthCallback) {
-            toast.success(
-              `Welcome! Logged in as ${newSession.user.user_metadata?.full_name || newSession.user.email}`
-            );
+          const isNewSignIn =
+            event === "SIGNED_IN" ||
+            isWebAuthCallback ||
+            nativeAuthHandledRef.current;
 
-            const pendingSubject = sessionStorage.getItem("tixar_pending_subject");
-            if (pendingSubject) {
-              sessionStorage.removeItem("tixar_pending_subject");
-              setTimeout(() => navigate(`/subjects/${pendingSubject}`), 100);
-            } else if (isOnLanding || isAuthCallback) {
-              setTimeout(() => navigate("/subjects"), 100);
-            }
-            setShowAuthModal(false);
+          if (isNewSignIn && event !== "TOKEN_REFRESHED") {
+            nativeAuthHandledRef.current = false;
+            completeLoginNavigation(newSession);
           }
         } else if (event === "SIGNED_OUT" || !newSession) {
           if (event === "SIGNED_OUT") {
+            lastWelcomedUserIdRef.current = null;
+            nativeAuthHandledRef.current = false;
             await handleUserSwitch({ previousUserId: prevUserId, nextUserId: null });
             cacheSession(null);
             setSession(null);
@@ -129,8 +152,6 @@ export function AuthProvider({ children }) {
             navigate("/welcome");
           }
         }
-
-        isInitialCall = false;
       });
       subscription = result?.data?.subscription;
 
@@ -142,6 +163,31 @@ export function AuthProvider({ children }) {
     const unregisterNative = registerNativeListeners({
       supabaseClient: supabase,
       navigate,
+      onAuthHandled: async (callbackResult) => {
+        nativeAuthHandledRef.current = true;
+        const callbackSession = callbackResult?.session || null;
+        if (callbackSession) {
+          const uid = callbackSession.user?.id || null;
+          if (uid) {
+            localStorage.setItem(CURRENT_USER_ID_KEY, uid);
+            migrateGuestDataToUser(uid).catch(() => {});
+          }
+          setSession(callbackSession);
+          setSessionLoading(false);
+          cacheSession(callbackSession);
+          setShowAuthModal(false);
+          const pendingSubject = sessionStorage.getItem("tixar_pending_subject");
+          if (pendingSubject) {
+            sessionStorage.removeItem("tixar_pending_subject");
+            setTimeout(() => navigate(`/subjects/${pendingSubject}`), 100);
+          } else if (
+            window.location.pathname === "/" ||
+            window.location.pathname === "/welcome"
+          ) {
+            setTimeout(() => navigate("/subjects"), 100);
+          }
+        }
+      },
     });
 
     return () => {
