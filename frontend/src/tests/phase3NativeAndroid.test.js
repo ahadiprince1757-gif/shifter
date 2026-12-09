@@ -397,7 +397,10 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
       win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
       browserPlugin: { open: browserOpen },
       nativeGoogleAuthPlugin: {
-        signIn: async ({ serverClientId }) => ({ idToken: `tok_for_${serverClientId}` }),
+        signIn: async ({ serverClientId }) => ({
+          idToken: `tok_for_${serverClientId}`,
+          nonce: "raw_nonce_123",
+        }),
       },
       googleWebClientId: "12345.apps.googleusercontent.com",
     });
@@ -406,6 +409,7 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(signInWithIdToken).toHaveBeenCalledWith({
       provider: "google",
       token: "tok_for_12345.apps.googleusercontent.com",
+      nonce: "raw_nonce_123",
     });
     expect(signInWithOAuth).not.toHaveBeenCalled();
     expect(browserOpen).not.toHaveBeenCalled();

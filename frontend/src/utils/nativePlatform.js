@@ -81,22 +81,11 @@ export async function startGoogleOAuth({
     typeof nativeGoogleAuthPlugin?.signIn === "function" &&
     typeof supabaseClient.auth.signInWithIdToken === "function"
   ) {
+    let credentialResult = null;
     try {
-      const credentialResult = await nativeGoogleAuthPlugin.signIn({
+      credentialResult = await nativeGoogleAuthPlugin.signIn({
         serverClientId: googleWebClientId,
       });
-      const idToken = credentialResult?.idToken;
-      if (idToken) {
-        const { data: idData, error: idError } = await withAuthTimeout(
-          supabaseClient.auth.signInWithIdToken({
-            provider: "google",
-            token: idToken,
-          }),
-          "Google sign-in"
-        );
-        if (idError) throw idError;
-        return { native: true, ...idData };
-      }
     } catch (nativeErr) {
       if (nativeErr?.code === "CANCELLED") {
         return { cancelled: true };
@@ -105,6 +94,20 @@ export async function startGoogleOAuth({
         "[Tixar Auth] Native Google Credential Manager unavailable, falling back to browser OAuth:",
         nativeErr?.message || nativeErr
       );
+    }
+
+    const idToken = credentialResult?.idToken;
+    if (idToken) {
+      const { data: idData, error: idError } = await withAuthTimeout(
+        supabaseClient.auth.signInWithIdToken({
+          provider: "google",
+          token: idToken,
+          ...(credentialResult?.nonce ? { nonce: credentialResult.nonce } : {}),
+        }),
+        "Google sign-in"
+      );
+      if (idError) throw idError;
+      return { native: true, ...idData };
     }
   }
 
