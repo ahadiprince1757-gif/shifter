@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
+import { isNativeCapacitor } from "../utils/nativePlatform";
 
 const INSTALL_DISMISSED_KEY = "tixar_install_dismissed";
 
@@ -23,6 +24,9 @@ export default function InstallBanner() {
   const [visible, setVisible] = useState(false); // controls CSS animation
 
   useEffect(() => {
+    // 0. Never show web install prompt inside native Capacitor APK
+    if (isNativeCapacitor()) return;
+
     // 1. Already running as installed PWA — never show
     const isStandalone =
       window.matchMedia("(display-mode: standalone)").matches ||

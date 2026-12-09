@@ -64,12 +64,49 @@ export async function startGoogleOAuth({
   supabaseClient,
   win = typeof window !== "undefined" ? window : null,
   browserPlugin = Browser,
+  nativeGoogleAuthPlugin = win?.Capacitor?.Plugins?.NativeGoogleAuth || null,
+  googleWebClientId = typeof import.meta !== "undefined" && import.meta.env
+    ? import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID || ""
+    : "",
 } = {}) {
   if (!supabaseClient?.auth?.signInWithOAuth) {
     throw new Error("Supabase authentication is unavailable.");
   }
 
   const isNative = isNativeCapacitor(win);
+
+  if (
+    isNative &&
+    googleWebClientId &&
+    typeof nativeGoogleAuthPlugin?.signIn === "function" &&
+    typeof supabaseClient.auth.signInWithIdToken === "function"
+  ) {
+    try {
+      const credentialResult = await nativeGoogleAuthPlugin.signIn({
+        serverClientId: googleWebClientId,
+      });
+      const idToken = credentialResult?.idToken;
+      if (idToken) {
+        const { data: idData, error: idError } = await withAuthTimeout(
+          supabaseClient.auth.signInWithIdToken({
+            provider: "google",
+            token: idToken,
+          }),
+          "Google sign-in"
+        );
+        if (idError) throw idError;
+        return { native: true, ...idData };
+      }
+    } catch (nativeErr) {
+      if (nativeErr?.code === "CANCELLED") {
+        return { cancelled: true };
+      }
+      console.warn(
+        "[Tixar Auth] Native Google Credential Manager unavailable, falling back to browser OAuth:",
+        nativeErr?.message || nativeErr
+      );
+    }
+  }
 
   const { data, error } = await withAuthTimeout(
     supabaseClient.auth.signInWithOAuth({

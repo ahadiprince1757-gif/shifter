@@ -28,8 +28,12 @@ export default function AuthForm({
     setLoading(true);
     try {
       logger.action("GOOGLE_LOGIN_INITIATED");
-      await startGoogleOAuth({ supabaseClient: supabase });
-      logger.action("GOOGLE_OAUTH_BROWSER_OPENED");
+      const res = await startGoogleOAuth({ supabaseClient: supabase });
+      if (res?.cancelled) {
+        logger.action("GOOGLE_LOGIN_CANCELLED");
+        return;
+      }
+      logger.action(res?.native ? "GOOGLE_NATIVE_LOGIN_COMPLETED" : "GOOGLE_OAUTH_BROWSER_OPENED");
     } catch (err) {
       logger.error("GOOGLE_LOGIN", err);
       logger.auth("failed", "GOOGLE_LOGIN", { errorMessage: err?.message });

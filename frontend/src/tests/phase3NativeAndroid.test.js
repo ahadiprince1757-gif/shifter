@@ -383,4 +383,48 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
 
     cleanup();
   });
+
+  it("uses NativeGoogleAuth + signInWithIdToken on Android when configured and handles cancellation", async () => {
+    const signInWithIdToken = vi.fn(async () => ({
+      data: { session: { access_token: "id_tok", user: { id: "u_native" } } },
+      error: null,
+    }));
+    const signInWithOAuth = vi.fn();
+    const browserOpen = vi.fn();
+
+    const okRes = await startGoogleOAuth({
+      supabaseClient: { auth: { signInWithIdToken, signInWithOAuth } },
+      win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
+      browserPlugin: { open: browserOpen },
+      nativeGoogleAuthPlugin: {
+        signIn: async ({ serverClientId }) => ({ idToken: `tok_for_${serverClientId}` }),
+      },
+      googleWebClientId: "12345.apps.googleusercontent.com",
+    });
+
+    expect(okRes.native).toBe(true);
+    expect(signInWithIdToken).toHaveBeenCalledWith({
+      provider: "google",
+      token: "tok_for_12345.apps.googleusercontent.com",
+    });
+    expect(signInWithOAuth).not.toHaveBeenCalled();
+    expect(browserOpen).not.toHaveBeenCalled();
+
+    const cancelRes = await startGoogleOAuth({
+      supabaseClient: { auth: { signInWithIdToken, signInWithOAuth } },
+      win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
+      browserPlugin: { open: browserOpen },
+      nativeGoogleAuthPlugin: {
+        signIn: async () => {
+          const err = new Error("User cancelled");
+          err.code = "CANCELLED";
+          throw err;
+        },
+      },
+      googleWebClientId: "12345.apps.googleusercontent.com",
+    });
+
+    expect(cancelRes.cancelled).toBe(true);
+    expect(signInWithOAuth).not.toHaveBeenCalled();
+  });
 });
