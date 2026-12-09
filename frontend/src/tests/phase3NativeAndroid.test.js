@@ -273,12 +273,20 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(supabaseSrc).toContain("persistSession: true");
     expect(supabaseSrc).toContain("autoRefreshToken: true");
 
+    const authFormSrc = fs.readFileSync(
+      path.join(repoRoot, "frontend/src/components/AuthForm.jsx"),
+      "utf8"
+    );
+    expect(authFormSrc).toContain("getAuthRedirectUrl()");
+    expect(authFormSrc).toContain("emailRedirectTo");
+    expect(authFormSrc).not.toContain("emailRedirectTo: window.location.origin");
+
     const authModalSrc = fs.readFileSync(
       path.join(repoRoot, "frontend/src/components/AuthModal.jsx"),
       "utf8"
     );
-    expect(authModalSrc).toContain("emailRedirectTo: getAuthRedirectUrl()");
-    expect(authModalSrc).not.toContain("emailRedirectTo: window.location.origin");
+    expect(authModalSrc).toContain("AuthForm");
+    expect(authModalSrc).toContain("getAuthRedirectUrl()");
 
     const authProviderSrc = fs.readFileSync(
       path.join(repoRoot, "frontend/src/auth/AuthProvider.jsx"),
@@ -324,5 +332,55 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(handledResults[0].handled).toBe(true);
     expect(handledResults[0].mode).toBe("pkce");
     expect(closedCount).toBe(1);
+  });
+
+  it("invokes onAuthCancel on browserFinished and onAuthError on failed callback", async () => {
+    let cancelCount = 0;
+    const errors = [];
+    let browserFinishedHandler = null;
+    let urlHandler = null;
+
+    const cleanup = registerNativeListeners({
+      supabaseClient: {
+        auth: {
+          exchangeCodeForSession: async () => ({
+            data: { session: null },
+            error: { message: "PKCE exchange rejected" },
+          }),
+        },
+      },
+      navigate: () => {},
+      onAuthCancel: () => { cancelCount += 1; },
+      onAuthError: (reason) => { errors.push(reason); },
+      win: { Capacitor: { isNativePlatform: () => true, platform: "android" }, location: { pathname: "/welcome" } },
+      doc: { querySelector: () => null },
+      appPlugin: {
+        addListener: async (event, cb) => {
+          if (event === "appUrlOpen") urlHandler = cb;
+          return { remove: async () => {} };
+        },
+        getLaunchUrl: async () => ({ url: null }),
+      },
+      browserPlugin: {
+        addListener: async (event, cb) => {
+          if (event === "browserFinished") browserFinishedHandler = cb;
+          return { remove: async () => {} };
+        },
+        close: async () => {},
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(browserFinishedHandler).toBeTypeOf("function");
+      expect(urlHandler).toBeTypeOf("function");
+    });
+
+    browserFinishedHandler();
+    expect(cancelCount).toBe(1);
+
+    await urlHandler({ url: "com.Tixar.app://auth-callback?code=bad_code" });
+    expect(errors).toEqual(["PKCE exchange rejected"]);
+
+    cleanup();
   });
 });

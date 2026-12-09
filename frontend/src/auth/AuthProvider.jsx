@@ -51,22 +51,60 @@ export function AuthProvider({ children }) {
   };
 
   useEffect(() => {
+    const completeLoginNavigation = (activeSession) => {
+      const uid = activeSession?.user?.id || null;
+      if (uid && lastWelcomedUserIdRef.current !== uid) {
+        lastWelcomedUserIdRef.current = uid;
+        toast.success(
+          `Welcome! Logged in as ${activeSession.user.user_metadata?.full_name || activeSession.user.email}`
+        );
+      }
+
+      const pendingSubject = sessionStorage.getItem("tixar_pending_subject");
+      const isOnLanding =
+        window.location.pathname === "/" ||
+        window.location.pathname === "/welcome";
+
+      if (pendingSubject) {
+        sessionStorage.removeItem("tixar_pending_subject");
+        navigate(`/subjects/${pendingSubject}`, { replace: true });
+      } else if (isOnLanding) {
+        navigate("/subjects", { replace: true });
+      }
+      setShowAuthModal(false);
+    };
+
+    const finalizeAuthenticatedSession = async (
+      activeSession,
+      { shouldNavigate = false } = {}
+    ) => {
+      if (!activeSession) return;
+      const prevUserId = localStorage.getItem(CURRENT_USER_ID_KEY);
+      const newUserId = activeSession.user?.id || null;
+
+      if (prevUserId && newUserId && prevUserId !== newUserId) {
+        await handleUserSwitch({ previousUserId: prevUserId, nextUserId: newUserId });
+      }
+      if (newUserId) {
+        localStorage.setItem(CURRENT_USER_ID_KEY, newUserId);
+        migrateGuestDataToUser(newUserId).catch(() => {});
+      }
+
+      setSession(activeSession);
+      setSessionLoading(false);
+      cacheSession(activeSession);
+
+      if (shouldNavigate) {
+        completeLoginNavigation(activeSession);
+      }
+    };
+
     // Try to get the live session from Supabase (may fail if offline — that's OK,
     // we already have the cached session in state above).
     supabase.auth.getSession()
       .then(async ({ data: { session: existingSession }, error }) => {
         if (existingSession) {
-          const prevUserId = localStorage.getItem(CURRENT_USER_ID_KEY);
-          const newUserId = existingSession.user?.id;
-          if (prevUserId && newUserId && prevUserId !== newUserId) {
-            await handleUserSwitch({ previousUserId: prevUserId, nextUserId: newUserId });
-          }
-          if (newUserId) {
-            localStorage.setItem(CURRENT_USER_ID_KEY, newUserId);
-            migrateGuestDataToUser(newUserId).catch(() => {});
-          }
-          setSession(existingSession);
-          cacheSession(existingSession);
+          await finalizeAuthenticatedSession(existingSession);
         } else if (!error && (typeof navigator === "undefined" || navigator.onLine !== false)) {
           // Online check confirmed no active Supabase session — clear stale cached session
           cacheSession(null);
@@ -83,45 +121,10 @@ export function AuthProvider({ children }) {
     // Active auth state listener
     let subscription;
     try {
-      const completeLoginNavigation = (activeSession) => {
-        const uid = activeSession?.user?.id || null;
-        if (uid && lastWelcomedUserIdRef.current !== uid) {
-          lastWelcomedUserIdRef.current = uid;
-          toast.success(
-            `Welcome! Logged in as ${activeSession.user.user_metadata?.full_name || activeSession.user.email}`
-          );
-        }
-
-        const pendingSubject = sessionStorage.getItem("tixar_pending_subject");
-        const isOnLanding =
-          window.location.pathname === "/" ||
-          window.location.pathname === "/welcome";
-
-        if (pendingSubject) {
-          sessionStorage.removeItem("tixar_pending_subject");
-          navigate(`/subjects/${pendingSubject}`, { replace: true });
-        } else if (isOnLanding) {
-          navigate("/subjects", { replace: true });
-        }
-        setShowAuthModal(false);
-      };
-
       const result = supabase.auth.onAuthStateChange(async (event, newSession) => {
         const prevUserId = localStorage.getItem(CURRENT_USER_ID_KEY);
-        const newUserId = newSession?.user?.id;
 
         if (newSession) {
-          if (prevUserId && newUserId && prevUserId !== newUserId) {
-            await handleUserSwitch({ previousUserId: prevUserId, nextUserId: newUserId });
-          }
-          if (newUserId) {
-            localStorage.setItem(CURRENT_USER_ID_KEY, newUserId);
-            migrateGuestDataToUser(newUserId).catch(() => {});
-          }
-          setSession(newSession);
-          setSessionLoading(false);
-          cacheSession(newSession);
-
           const isWebAuthCallback =
             window.location.hash.includes("access_token=") ||
             window.location.search.includes("code=");
@@ -137,10 +140,11 @@ export function AuthProvider({ children }) {
             isWebAuthCallback ||
             nativeAuthHandledRef.current;
 
-          if (isNewSignIn && event !== "TOKEN_REFRESHED") {
+          const shouldNavigate = isNewSignIn && event !== "TOKEN_REFRESHED";
+          if (shouldNavigate) {
             nativeAuthHandledRef.current = false;
-            completeLoginNavigation(newSession);
           }
+          await finalizeAuthenticatedSession(newSession, { shouldNavigate });
         } else if (event === "SIGNED_OUT" || !newSession) {
           if (event === "SIGNED_OUT") {
             lastWelcomedUserIdRef.current = null;
@@ -167,29 +171,14 @@ export function AuthProvider({ children }) {
         nativeAuthHandledRef.current = true;
         const callbackSession = callbackResult?.session || null;
         if (callbackSession) {
-          const uid = callbackSession.user?.id || null;
-          if (uid) {
-            localStorage.setItem(CURRENT_USER_ID_KEY, uid);
-            migrateGuestDataToUser(uid).catch(() => {});
-          }
-          setSession(callbackSession);
-          setSessionLoading(false);
-          cacheSession(callbackSession);
-          setShowAuthModal(false);
-          const pendingSubject = sessionStorage.getItem("tixar_pending_subject");
-          if (pendingSubject) {
-            sessionStorage.removeItem("tixar_pending_subject");
-            navigate(`/subjects/${pendingSubject}`, { replace: true });
-          } else if (
-            window.location.pathname === "/" ||
-            window.location.pathname === "/welcome"
-          ) {
-            navigate("/subjects", { replace: true });
-          }
+          await finalizeAuthenticatedSession(callbackSession, { shouldNavigate: true });
         }
       },
       onAuthError: (reason) => {
         toast.error(`Sign-in could not complete (${reason || "network error"}). Please try again.`);
+      },
+      onAuthCancel: () => {
+        console.info("[Tixar Auth] OAuth browser closed without completing sign-in.");
       },
     });
 

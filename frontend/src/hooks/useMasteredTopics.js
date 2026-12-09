@@ -113,7 +113,6 @@ export function useMasteredTopics() {
 
           try {
             localStorage.setItem(userStorageKey, JSON.stringify([...masteredKeys]));
-            localStorage.setItem("shifter_current_user_id", userId);
             localStorage.setItem(lastFetchKey, String(Date.now()));
           } catch (err) {
             console.debug("Error writing mastered topics to localStorage", err);

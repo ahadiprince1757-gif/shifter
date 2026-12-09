@@ -242,6 +242,7 @@ export function registerNativeListeners({
   navigate,
   onAuthHandled = null,
   onAuthError = null,
+  onAuthCancel = null,
   win = typeof window !== "undefined" ? window : null,
   doc = typeof document !== "undefined" ? document : null,
   appPlugin = App,
@@ -254,6 +255,7 @@ export function registerNativeListeners({
   let disposed = false;
   let urlSub = null;
   let backSub = null;
+  let browserSub = null;
 
   // Prevent duplicate and concurrent processing of callback URLs.
   const processedUrls = new Set();
@@ -343,11 +345,20 @@ export function registerNativeListeners({
         }
       );
 
+      if (typeof browserPlugin?.addListener === "function") {
+        browserSub = await browserPlugin.addListener("browserFinished", () => {
+          if (processingUrls.size === 0 && typeof onAuthCancel === "function") {
+            onAuthCancel();
+          }
+        });
+      }
+
       // If cleanup happened while listeners were registering,
       // immediately remove the newly registered listeners.
       if (disposed) {
         await urlSub?.remove?.();
         await backSub?.remove?.();
+        await browserSub?.remove?.();
         return;
       }
 
@@ -378,6 +389,10 @@ export function registerNativeListeners({
 
     Promise.resolve(backSub?.remove?.()).catch((error) => {
       console.warn("[Tixar Native] Back listener cleanup failed:", error);
+    });
+
+    Promise.resolve(browserSub?.remove?.()).catch((error) => {
+      console.warn("[Tixar Native] Browser listener cleanup failed:", error);
     });
   };
 }

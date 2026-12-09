@@ -3,7 +3,6 @@ import { Routes, Route, useNavigate, useParams, useLocation } from "react-router
 import { LEARNING_MODES } from "../utils/learningNavigation";
 import { SESSION_PHASES } from "../hooks/useSessionLoop";
 import AppLayout from "../components/AppLayout";
-import VerificationPage from "../pages/VerificationPage";
 import SkeletonLoader from "../components/SkeletonLoader";
 import { useCurriculum } from "../hooks/useCurriculum";
 import { useMasteredTopics } from "../hooks/useMasteredTopics";
@@ -11,6 +10,9 @@ import { useAuth } from "../hooks/useAuth";
 import { Navigate } from "react-router-dom";
 
 import SubjectGrid from "../components/SubjectGrid";
+const VerificationPage = import.meta.env.DEV
+  ? lazyWithRetry(() => import("../pages/VerificationPage"))
+  : null;
 
 function lazyWithRetry(componentImport) {
   return React.lazy(async () => {
@@ -273,7 +275,9 @@ export default function AppRoutes() {
           <Route path="/subjects/:subjectId/chapters/:chapterId" element={<RequireAuth><TopicListWrapper /></RequireAuth>} />
           <Route path="/subjects/:subjectId/chapters/:chapterId/topics/:topicGroupId" element={<RequireAuth><SubtopicListWrapper /></RequireAuth>} />
           <Route path="/learn/:subjectId/:chapterId/:topicId" element={<RequireAuth><LearnFlowWrapper /></RequireAuth>} />
-          <Route path="/verification" element={<RequireAuth><VerificationPage /></RequireAuth>} />
+          {VerificationPage && (
+            <Route path="/verification" element={<RequireAuth><VerificationPage /></RequireAuth>} />
+          )}
           <Route path="/gaps" element={<RequireAuth><Gaps /></RequireAuth>} />
           <Route path="/legal" element={<LegalPage />} />
           <Route path="/delete-account" element={<DeleteAccountPage />} />

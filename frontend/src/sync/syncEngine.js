@@ -30,6 +30,7 @@ function isNetworkError(err) {
 class SyncEngine {
   constructor() {
     this.isSyncing = false;
+    this.pendingSyncOptions = null;
     
     // Auto-sync when network comes online
     networkService.subscribe((state, previousStatus) => {
@@ -71,10 +72,15 @@ class SyncEngine {
   async syncAll(options = {}) {
     const { force = false, minIntervalMs = 5 * 60 * 1000 } = options;
 
-    // Lock before any awaited preparation. Previously the lock was set only
-    // after seedFromStatic() and the connectivity wait, allowing the app mount
-    // and network monitor to run startup preparation concurrently.
-    if (this.isSyncing) return;
+    // Coalesce requests arriving while a sync is in flight so authenticated or
+    // reconnect syncs are never silently dropped.
+    if (this.isSyncing) {
+      this.pendingSyncOptions = {
+        force: Boolean(this.pendingSyncOptions?.force || options.force),
+        minIntervalMs: options.minIntervalMs ?? this.pendingSyncOptions?.minIntervalMs,
+      };
+      return;
+    }
     this.isSyncing = true;
 
     try {
@@ -117,6 +123,11 @@ class SyncEngine {
       }
     } finally {
       this.isSyncing = false;
+      if (this.pendingSyncOptions) {
+        const nextOptions = this.pendingSyncOptions;
+        this.pendingSyncOptions = null;
+        await this.syncAll(nextOptions);
+      }
     }
   }
 

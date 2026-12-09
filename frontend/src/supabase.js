@@ -11,7 +11,6 @@ const hasValidConfig = Boolean(
 );
 
 let supabaseInstance = null;
-let currentSession = null;
 
 if (hasValidConfig) {
   try {
@@ -22,15 +21,6 @@ if (hasValidConfig) {
         persistSession: true,
         autoRefreshToken: true,
       },
-    });
-    
-    // Listen for auth state changes to keep currentSession updated
-    supabaseInstance.auth.onAuthStateChange((_event, session) => {
-      if (_event === "SIGNED_OUT") {
-        currentSession = null;
-      } else {
-        currentSession = session;
-      }
     });
   } catch (err) {
     console.warn("Notice: Failed to initialize Supabase client:", err.message || err);
@@ -65,7 +55,6 @@ export const supabase = supabaseInstance || {
     signInWithPassword: async () => ({ data: null, error: new Error("Authentication is currently offline.") }),
     signUp: async () => ({ data: null, error: new Error("Authentication is currently offline.") }),
     signOut: async () => {
-      currentSession = null;
       try {
         localStorage.removeItem("shifter_cached_session");
         localStorage.removeItem("shifter_current_user_id");
@@ -77,15 +66,12 @@ export const supabase = supabaseInstance || {
 };
 
 export function getActiveSession() {
-  if (!currentSession) {
-    try {
-      const raw = localStorage.getItem("shifter_cached_session");
-      if (raw) currentSession = JSON.parse(raw);
-    } catch {
-      // Ignore JSON parse errors
-    }
+  try {
+    const raw = localStorage.getItem("shifter_cached_session");
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
   }
-  return currentSession;
 }
 
 /** Canonical helper to retrieve active user UUID across Supabase session and local identity cache */

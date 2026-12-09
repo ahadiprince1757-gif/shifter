@@ -29,9 +29,9 @@ function SyncOnLogin() {
 }
 
 function App() {
-  // Synchronize curriculum on startup (syncEngine handles staleness, debounce, and network readiness)
+  // Prepare lightweight local curriculum metadata on startup; authenticated cloud sync runs in SyncOnLogin
   useEffect(() => {
-    syncEngine.syncAll().catch(() => {});
+    syncEngine.seedFromStatic().catch(() => {});
   }, []);
 
   // Handle global double-tap (mobile) or double-click (desktop) to zoom in/out
