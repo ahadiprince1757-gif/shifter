@@ -44,6 +44,8 @@ export function AuthProvider({ children }) {
   const navigate = useNavigate();
   const nativeAuthHandledRef = useRef(false);
   const lastWelcomedUserIdRef = useRef(null);
+  const authEpochRef = useRef(0);
+  const lastFinalizedSessionKeyRef = useRef(null);
 
   const openAuthWithReason = (reason) => {
     setAuthReason(reason);
@@ -51,7 +53,11 @@ export function AuthProvider({ children }) {
   };
 
   useEffect(() => {
+    let isMounted = true;
+    const mountEpoch = authEpochRef.current;
+
     const completeLoginNavigation = (activeSession) => {
+      if (!isMounted) return;
       const uid = activeSession?.user?.id || null;
       if (uid && lastWelcomedUserIdRef.current !== uid) {
         lastWelcomedUserIdRef.current = uid;
@@ -65,11 +71,14 @@ export function AuthProvider({ children }) {
         window.location.pathname === "/" ||
         window.location.pathname === "/welcome";
 
-      if (pendingSubject) {
+      if (pendingSubject && /^[a-z0-9_-]+$/i.test(pendingSubject)) {
         sessionStorage.removeItem("tixar_pending_subject");
         navigate(`/subjects/${pendingSubject}`, { replace: true });
-      } else if (isOnLanding) {
-        navigate("/subjects", { replace: true });
+      } else {
+        if (pendingSubject) sessionStorage.removeItem("tixar_pending_subject");
+        if (isOnLanding) {
+          navigate("/subjects", { replace: true });
+        }
       }
       setShowAuthModal(false);
     };
@@ -78,18 +87,23 @@ export function AuthProvider({ children }) {
       activeSession,
       { shouldNavigate = false } = {}
     ) => {
-      if (!activeSession) return;
+      if (!isMounted || !activeSession?.user?.id) return;
+      const newUserId = activeSession.user.id;
+      const sessionKey = `${newUserId}:${activeSession.access_token ? activeSession.access_token.slice(-16) : ""}`;
+      const alreadyFinalized = lastFinalizedSessionKeyRef.current === sessionKey;
       const prevUserId = localStorage.getItem(CURRENT_USER_ID_KEY);
-      const newUserId = activeSession.user?.id || null;
 
-      if (prevUserId && newUserId && prevUserId !== newUserId) {
+      if (prevUserId && prevUserId !== newUserId) {
         await handleUserSwitch({ previousUserId: prevUserId, nextUserId: newUserId });
       }
-      if (newUserId) {
+
+      if (!alreadyFinalized) {
+        lastFinalizedSessionKeyRef.current = sessionKey;
         localStorage.setItem(CURRENT_USER_ID_KEY, newUserId);
         migrateGuestDataToUser(newUserId).catch(() => {});
       }
 
+      if (!isMounted) return;
       setSession(activeSession);
       setSessionLoading(false);
       cacheSession(activeSession);
@@ -99,32 +113,14 @@ export function AuthProvider({ children }) {
       }
     };
 
-    // Try to get the live session from Supabase (may fail if offline — that's OK,
-    // we already have the cached session in state above).
-    supabase.auth.getSession()
-      .then(async ({ data: { session: existingSession }, error }) => {
-        if (existingSession) {
-          await finalizeAuthenticatedSession(existingSession);
-        } else if (!error && (typeof navigator === "undefined" || navigator.onLine !== false)) {
-          // Online check confirmed no active Supabase session — clear stale cached session
-          cacheSession(null);
-          setSession(null);
-        }
-        setSessionLoading(false);
-      })
-      .catch((err) => {
-        // Offline or Supabase unreachable — rely on cached session loaded above
-        console.debug("Note: Could not reach Supabase for session (offline mode):", err?.message);
-        setSessionLoading(false);
-      });
-
-    // Active auth state listener
+    // Establish auth-state listener BEFORE getSession() so no event is missed.
     let subscription;
     try {
-      const result = supabase.auth.onAuthStateChange(async (event, newSession) => {
-        const prevUserId = localStorage.getItem(CURRENT_USER_ID_KEY);
+      const result = supabase.auth.onAuthStateChange((event, newSession) => {
+        // Keep the callback synchronous so we never block Supabase's internal auth lock.
+        authEpochRef.current += 1;
 
-        if (newSession) {
+        if (newSession?.user?.id) {
           const isWebAuthCallback =
             window.location.hash.includes("access_token=") ||
             window.location.search.includes("code=");
@@ -144,35 +140,73 @@ export function AuthProvider({ children }) {
           if (shouldNavigate) {
             nativeAuthHandledRef.current = false;
           }
-          await finalizeAuthenticatedSession(newSession, { shouldNavigate });
-        } else if (event === "SIGNED_OUT" || !newSession) {
-          if (event === "SIGNED_OUT") {
-            lastWelcomedUserIdRef.current = null;
-            nativeAuthHandledRef.current = false;
-            await handleUserSwitch({ previousUserId: prevUserId, nextUserId: null });
-            cacheSession(null);
-            setSession(null);
-            setSessionLoading(false);
-            navigate("/welcome");
-          }
+
+          setSession(newSession);
+          setSessionLoading(false);
+          cacheSession(newSession);
+
+          queueMicrotask(() => {
+            void finalizeAuthenticatedSession(newSession, { shouldNavigate });
+          });
+        } else if (event === "SIGNED_OUT") {
+          const prevUserId = localStorage.getItem(CURRENT_USER_ID_KEY);
+          lastWelcomedUserIdRef.current = null;
+          lastFinalizedSessionKeyRef.current = null;
+          nativeAuthHandledRef.current = false;
+          cacheSession(null);
+          setSession(null);
+          setSessionLoading(false);
+
+          queueMicrotask(() => {
+            void handleUserSwitch({ previousUserId: prevUserId, nextUserId: null }).finally(() => {
+              if (isMounted) navigate("/welcome", { replace: true });
+            });
+          });
         }
       });
       subscription = result?.data?.subscription;
-
     } catch (err) {
       console.error("Failed to set up auth listener", err);
-      setTimeout(() => setSessionLoading(false), 0);
+      setTimeout(() => {
+        if (isMounted) setSessionLoading(false);
+      }, 0);
     }
+
+    // Revalidate persisted session; ignore stale result if a newer auth event already occurred.
+    supabase.auth.getSession()
+      .then(async ({ data: { session: existingSession }, error }) => {
+        if (!isMounted || authEpochRef.current !== mountEpoch) {
+          if (isMounted) setSessionLoading(false);
+          return;
+        }
+        if (existingSession?.user?.id) {
+          await finalizeAuthenticatedSession(existingSession);
+        } else if (!error && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+          // Online check confirmed no active Supabase session — clear stale cached session
+          lastFinalizedSessionKeyRef.current = null;
+          cacheSession(null);
+          setSession(null);
+        }
+        if (isMounted) setSessionLoading(false);
+      })
+      .catch((err) => {
+        // Offline or Supabase unreachable — rely on cached session loaded above
+        console.debug("Note: Could not reach Supabase for session (offline mode):", err?.message);
+        if (isMounted) setSessionLoading(false);
+      });
 
     const unregisterNative = registerNativeListeners({
       supabaseClient: supabase,
       navigate,
       onAuthHandled: async (callbackResult) => {
-        nativeAuthHandledRef.current = true;
         const callbackSession = callbackResult?.session || null;
-        if (callbackSession) {
-          await finalizeAuthenticatedSession(callbackSession, { shouldNavigate: true });
+        if (!callbackSession?.user?.id) {
+          toast.error("Sign-in did not return an active session. Please try again.");
+          return;
         }
+        authEpochRef.current += 1;
+        nativeAuthHandledRef.current = true;
+        await finalizeAuthenticatedSession(callbackSession, { shouldNavigate: true });
       },
       onAuthError: (reason) => {
         toast.error(`Sign-in could not complete (${reason || "network error"}). Please try again.`);
@@ -183,6 +217,7 @@ export function AuthProvider({ children }) {
     });
 
     return () => {
+      isMounted = false;
       unregisterNative();
       if (subscription) {
         subscription.unsubscribe();
@@ -192,6 +227,10 @@ export function AuthProvider({ children }) {
 
   const logout = async () => {
     try {
+      authEpochRef.current += 1;
+      lastWelcomedUserIdRef.current = null;
+      lastFinalizedSessionKeyRef.current = null;
+      nativeAuthHandledRef.current = false;
       const currentUserId = session?.user?.id || localStorage.getItem(CURRENT_USER_ID_KEY);
       if (currentUserId) {
         await handleUserSwitch({ previousUserId: currentUserId, nextUserId: null });
@@ -200,7 +239,7 @@ export function AuthProvider({ children }) {
       setSession(null);
       await supabase.auth.signOut();
       toast.success("Logged out successfully");
-      navigate("/welcome");
+      navigate("/welcome", { replace: true });
     } catch (err) {
       console.error("Logout error:", err);
       toast.error(`Logout failed: ${err.message}`);
@@ -223,6 +262,9 @@ export function AuthProvider({ children }) {
       err.deletionStatus = res?.deletionStatus || res?.status || "FAILED_RETRYABLE";
       throw err;
     }
+    authEpochRef.current += 1;
+    lastWelcomedUserIdRef.current = null;
+    lastFinalizedSessionKeyRef.current = null;
     cacheSession(null);
     setSession(null);
     toast.success("Your account has been deleted.");

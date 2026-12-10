@@ -1,8 +1,8 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { supabase } from "../supabase";
 import logger from "../utils/logger";
 import toast from "react-hot-toast";
-import LegalModal from "./LegalModal";
 import { getAuthRedirectUrl, startGoogleOAuth } from "../utils/nativePlatform";
 
 /**
@@ -15,13 +15,21 @@ export default function AuthForm({
   footerClassName = "welcome-legal-footer",
   emailRedirectTo = getAuthRedirectUrl(),
   onEmailSuccess = null,
+  onBeforeNavigate = null,
 }) {
+  const navigate = useNavigate();
   const [mode, setMode] = useState("select"); // 'select' | 'email_signin' | 'email_signup'
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
-  const [legalDoc, setLegalDoc] = useState(null);
+
+  const openFullScreenLegal = (tab) => {
+    if (typeof onBeforeNavigate === "function") {
+      onBeforeNavigate();
+    }
+    navigate(`/legal?tab=${tab}`);
+  };
 
   const handleGoogleLogin = async () => {
     if (loading) return;
@@ -225,7 +233,7 @@ export default function AuthForm({
         <button
           type="button"
           className="auth-legal-link"
-          onClick={() => setLegalDoc("terms")}
+          onClick={() => openFullScreenLegal("terms")}
         >
           Terms of Service
         </button>
@@ -233,7 +241,7 @@ export default function AuthForm({
         <button
           type="button"
           className="auth-legal-link"
-          onClick={() => setLegalDoc("policy")}
+          onClick={() => openFullScreenLegal("policy")}
         >
           Privacy Policy
         </button>
@@ -241,18 +249,12 @@ export default function AuthForm({
         <button
           type="button"
           className="auth-legal-link"
-          onClick={() => setLegalDoc("consent")}
+          onClick={() => openFullScreenLegal("consent")}
         >
           AI &amp; Safety Framework
         </button>
         .
       </div>
-
-      <LegalModal
-        isOpen={Boolean(legalDoc)}
-        initialTab={legalDoc || "terms"}
-        onClose={() => setLegalDoc(null)}
-      />
     </>
   );
 }

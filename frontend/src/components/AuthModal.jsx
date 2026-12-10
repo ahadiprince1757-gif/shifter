@@ -66,6 +66,7 @@ export default function AuthModal({ isOpen, onClose }) {
           footerClassName="auth-legal-footer"
           emailRedirectTo={getAuthRedirectUrl()}
           onEmailSuccess={() => handleClose()}
+          onBeforeNavigate={() => handleClose()}
         />
       </div>
     </div>

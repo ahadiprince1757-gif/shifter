@@ -431,4 +431,21 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(cancelRes.cancelled).toBe(true);
     expect(signInWithOAuth).not.toHaveBeenCalled();
   });
+
+  it("rejects callbacks when Supabase returns a null session", async () => {
+    const nullSessionRes = await handleAuthCallbackUrl(
+      "com.Tixar.app://auth-callback?code=empty_session_code",
+      {
+        auth: {
+          exchangeCodeForSession: async () => ({
+            data: { session: null },
+            error: null,
+          }),
+        },
+      }
+    );
+
+    expect(nullSessionRes.handled).toBe(false);
+    expect(nullSessionRes.reason).toBe("missing_session");
+  });
 });

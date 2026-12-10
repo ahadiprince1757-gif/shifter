@@ -185,17 +185,17 @@ export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
       "Sign-in verification"
     );
 
-    if (error) {
+    if (error || !data?.session) {
       return {
         handled: false,
-        reason: error.message || "code_exchange_failed",
+        reason: error?.message || "missing_session",
       };
     }
 
     return {
       handled: true,
       mode: "pkce",
-      session: data?.session || null,
+      session: data.session,
     };
   }
 
@@ -220,17 +220,17 @@ export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
       "Session activation"
     );
 
-    if (error) {
+    if (error || !data?.session) {
       return {
         handled: false,
-        reason: error.message || "set_session_failed",
+        reason: error?.message || "missing_session",
       };
     }
 
     return {
       handled: true,
       mode: "token",
-      session: data?.session || null,
+      session: data.session,
     };
   }
 

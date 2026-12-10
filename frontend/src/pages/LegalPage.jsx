@@ -34,7 +34,7 @@ export default function LegalPage() {
     if (window.history.length > 1) {
       navigate(-1);
     } else {
-      navigate("/subjects");
+      navigate("/");
     }
   };
 
