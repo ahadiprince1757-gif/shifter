@@ -42,7 +42,10 @@ export function useTopicContent(
   );
 
   // Content is available if either IndexedDB live query or direct fetch returned it
-  const content = contentRecord?.data || fetchedContent || null;
+  const hasRecordNotes = Boolean(
+    typeof contentRecord?.data?.notes === "string" && contentRecord.data.notes.trim().length > 0
+  );
+  const content = (hasRecordNotes ? contentRecord?.data : null) || fetchedContent || contentRecord?.data || null;
   const loading = hasParams && !content && !error;
 
   /*
@@ -79,16 +82,31 @@ export function useTopicContent(
         if (cancelled) return;
 
         let contentData = existingRecord?.data || null;
+        const hasNotes = Boolean(
+          typeof contentData?.notes === "string" && contentData.notes.trim().length > 0
+        );
 
-        // 2. If not yet in IndexedDB, immediately check bundled static content
-        if (!contentData) {
+        // 2. If not yet in IndexedDB (or cached record is missing notes), check bundled static content
+        if (!contentData || !hasNotes) {
           const bundled = await getBundledTopic(sid, cid, tid);
           if (cancelled) return;
 
           if (bundled?.data) {
-            contentData = bundled.data;
-            // Write to Dexie in background so future visits read from IndexedDB
-            topicRepo.upsertBatch([bundled]).catch(() => {});
+            contentData = contentData
+              ? {
+                  ...bundled.data,
+                  ...contentData,
+                  notes: hasNotes ? contentData.notes : bundled.data.notes,
+                  qs:
+                    Array.isArray(contentData.qs) && contentData.qs.length > 0
+                      ? contentData.qs
+                      : bundled.data.qs,
+                }
+              : bundled.data;
+            // Write merged record to Dexie in background so future visits read complete content
+            topicRepo
+              .upsertBatch([{ ...bundled, id: existingRecord?.id || bundled.id, data: contentData }])
+              .catch(() => {});
           }
         }
 

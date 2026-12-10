@@ -238,12 +238,25 @@ class SyncEngine {
     this._recentTopicRefreshes.set(key, Date.now());
     try {
       const topicData = await fetchTopicContent(subjectId, chapterId, topicId);
-      if (topicData && (topicData.notes || (Array.isArray(topicData.qs) && topicData.qs.length > 0))) {
+      const hasRemoteNotes = Boolean(
+        typeof topicData?.notes === "string" && topicData.notes.trim().length > 0
+      );
+      const hasRemoteQs = Array.isArray(topicData?.qs) && topicData.qs.length > 0;
+
+      if (topicData && (hasRemoteNotes || hasRemoteQs)) {
+        const existing = await topicRepo.getTopic(subjectId, chapterId, topicId).catch(() => null);
+        const existingData = existing?.data || {};
+        const mergedData = {
+          ...existingData,
+          ...topicData,
+          notes: hasRemoteNotes ? topicData.notes : existingData.notes,
+          qs: hasRemoteQs ? topicData.qs : existingData.qs,
+        };
         await topicRepo.upsertBatch([{
-          id: key,
+          id: existing?.id || key,
           curriculum_id: subjectId,
           chapter_id: chapterId,
-          data: topicData,
+          data: mergedData,
           is_deleted: false,
         }]);
       }
