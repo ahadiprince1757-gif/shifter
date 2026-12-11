@@ -1,4 +1,4 @@
-package com.Tixar.app;
+package com.tixar.app;
 
 import android.os.CancellationSignal;
 import android.util.Log;

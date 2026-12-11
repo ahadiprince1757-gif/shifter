@@ -1,4 +1,4 @@
-package com.Tixar.app;
+package com.tixar.app;
 
 import android.content.pm.ApplicationInfo;
 import android.os.Bundle;

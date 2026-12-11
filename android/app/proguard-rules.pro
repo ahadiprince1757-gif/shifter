@@ -1,7 +1,7 @@
 # Keep Capacitor bridge & plugin classes intact under R8
 -keep class com.getcapacitor.** { *; }
 -keep class com.capacitorjs.** { *; }
--keep class com.Tixar.app.** { *; }
+-keep class com.tixar.app.** { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 # You can control the set of applied configuration files using the
 # proguardFiles setting in build.gradle.

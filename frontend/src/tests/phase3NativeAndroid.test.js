@@ -17,7 +17,7 @@ const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "../../..");
 
 describe("Phase 3 — Android Native Integration & Production Hardening", () => {
-  it("uses com.Tixar.app://auth-callback on Capacitor native and origin on web", () => {
+  it("uses com.tixar.app://auth-callback on Capacitor native and origin on web", () => {
     const nativeWin = {
       Capacitor: { isNativePlatform: () => true, platform: "android" },
       location: { origin: "https://localhost" },
@@ -130,7 +130,7 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     });
 
     const callback = {
-      url: "com.Tixar.app://auth-callback?code=retry_test",
+      url: "com.tixar.app://auth-callback?code=retry_test",
     };
 
     await handlers.appUrlOpen(callback);
@@ -165,19 +165,19 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(evilRes.handled).toBe(false);
     expect(evilRes.reason).toBe("untrusted_callback_origin");
 
-    const missingCreds = await handleAuthCallbackUrl("com.Tixar.app://auth-callback", mockSupabase);
+    const missingCreds = await handleAuthCallbackUrl("com.tixar.app://auth-callback", mockSupabase);
     expect(missingCreds.handled).toBe(false);
     expect(missingCreds.reason).toBe("missing_auth_credentials");
 
     const pkceRes = await handleAuthCallbackUrl(
-      "com.Tixar.app://auth-callback?code=pkce_123",
+      "com.tixar.app://auth-callback?code=pkce_123",
       mockSupabase
     );
     expect(pkceRes.handled).toBe(true);
     expect(exchangedCode).toBe("pkce_123");
 
     const magicRes = await handleAuthCallbackUrl(
-      "com.Tixar.app://auth-callback#access_token=at_1&refresh_token=rt_1",
+      "com.tixar.app://auth-callback#access_token=at_1&refresh_token=rt_1",
       mockSupabase
     );
     expect(magicRes.handled).toBe(true);
@@ -238,7 +238,7 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     );
     expect(manifest).toContain('android:allowBackup="false"');
     expect(manifest).toContain('android:usesCleartextTraffic="false"');
-    expect(manifest).toContain('android:scheme="com.Tixar.app"');
+    expect(manifest).toContain('android:scheme="com.tixar.app"');
     expect(manifest).toContain('android:host="auth-callback"');
 
     const mainActivity = fs.readFileSync(
@@ -302,7 +302,7 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     let closedCount = 0;
     const mockAppPlugin = {
       addListener: async () => ({ remove: async () => {} }),
-      getLaunchUrl: async () => ({ url: "com.Tixar.app://auth-callback?code=cold_pkce_99" }),
+      getLaunchUrl: async () => ({ url: "com.tixar.app://auth-callback?code=cold_pkce_99" }),
     };
     const mockSupabase = {
       auth: {
@@ -378,7 +378,7 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     browserFinishedHandler();
     expect(cancelCount).toBe(1);
 
-    await urlHandler({ url: "com.Tixar.app://auth-callback?code=bad_code" });
+    await urlHandler({ url: "com.tixar.app://auth-callback?code=bad_code" });
     expect(errors).toEqual(["PKCE exchange rejected"]);
 
     cleanup();
@@ -434,7 +434,7 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
 
   it("rejects callbacks when Supabase returns a null session", async () => {
     const nullSessionRes = await handleAuthCallbackUrl(
-      "com.Tixar.app://auth-callback?code=empty_session_code",
+      "com.tixar.app://auth-callback?code=empty_session_code",
       {
         auth: {
           exchangeCodeForSession: async () => ({

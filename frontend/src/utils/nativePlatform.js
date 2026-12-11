@@ -11,7 +11,7 @@ import { Browser } from "@capacitor/browser";
  * - Android hardware Back button routing
  */
 
-export const NATIVE_APP_ID = "com.Tixar.app";
+export const NATIVE_APP_ID = "com.tixar.app";
 export const NATIVE_AUTH_REDIRECT_URL = `${NATIVE_APP_ID}://auth-callback`;
 const AUTH_REQUEST_TIMEOUT_MS = 15000;
 
