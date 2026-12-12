@@ -3,18 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const { nativeGoogleAuthSignIn, registerPluginMock } = vi.hoisted(() => {
-  const nativeGoogleAuthSignIn = vi.fn();
-  return {
-    nativeGoogleAuthSignIn,
-    registerPluginMock: vi.fn(() => ({ signIn: nativeGoogleAuthSignIn })),
-  };
-});
-
-vi.mock("@capacitor/core", () => ({
-  registerPlugin: registerPluginMock,
-}));
-
 import {
   NATIVE_AUTH_REDIRECT_URL,
   isNativeCapacitor,
@@ -24,12 +12,21 @@ import {
   handleAuthCallbackUrl,
   handleNativeBackPress,
 } from "../utils/nativePlatform.js";
+import { isSessionUsable } from "../supabase.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "../../..");
 
 describe("Phase 3 — Android Native Integration & Production Hardening", () => {
+  it("only treats sessions with a future expiry as usable", () => {
+    const now = 1_800_000_000_000;
+
+    expect(isSessionUsable({ expires_at: now / 1000 + 1 }, now)).toBe(true);
+    expect(isSessionUsable({ expires_at: now / 1000 }, now)).toBe(false);
+    expect(isSessionUsable({ user: { id: "u1" } }, now)).toBe(false);
+  });
+
   it("uses com.tixar.app://auth-callback on Capacitor native and origin on web", () => {
     const nativeWin = {
       Capacitor: { isNativePlatform: () => true, platform: "android" },
@@ -91,7 +88,7 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("closes the browser after a successful callback and allows retry after failure", async () => {
+  it("processes a callback only once and closes the browser after a failed exchange", async () => {
     let exchangeAttempts = 0;
     const handlers = {};
     const close = vi.fn(async () => {});
@@ -108,10 +105,7 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
             };
           }
 
-          return {
-            data: { session: { user: { id: "u1" } } },
-            error: null,
-          };
+          return { data: { session: null }, error: null };
         },
       },
     };
@@ -149,15 +143,100 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     await handlers.appUrlOpen(callback);
 
     expect(exchangeAttempts).toBe(1);
-    expect(close).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
 
     await handlers.appUrlOpen(callback);
 
-    expect(exchangeAttempts).toBe(2);
+    expect(exchangeAttempts).toBe(1);
     expect(close).toHaveBeenCalledTimes(1);
 
     cleanup();
   });
+
+  it("completes an already-running PKCE callback and delivers the Supabase session once", async () => {
+    const handlers = {};
+    const session = {
+      access_token: "access_token",
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      user: { id: "u1" },
+    };
+    const exchangeCodeForSession = vi.fn(async () => ({
+      data: { session },
+      error: null,
+    }));
+    const onAuthHandled = vi.fn();
+    const close = vi.fn(async () => {});
+
+    const cleanup = registerNativeListeners({
+      supabaseClient: { auth: { exchangeCodeForSession } },
+      onAuthHandled,
+      win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
+      appPlugin: {
+        addListener: async (event, callback) => {
+          handlers[event] = callback;
+          return { remove: vi.fn() };
+        },
+        getLaunchUrl: async () => ({ url: null }),
+      },
+      browserPlugin: { close },
+    });
+
+    await vi.waitFor(() => {
+      expect(handlers.appUrlOpen).toBeTypeOf("function");
+    });
+
+    const callback = { url: "com.tixar.app://auth-callback?code=active_pkce" };
+    await handlers.appUrlOpen(callback);
+    await handlers.appUrlOpen(callback);
+
+    expect(exchangeCodeForSession).toHaveBeenCalledTimes(1);
+    expect(onAuthHandled).toHaveBeenCalledTimes(1);
+    expect(onAuthHandled).toHaveBeenCalledWith(
+      expect.objectContaining({ handled: true, mode: "pkce", session })
+    );
+    expect(close).toHaveBeenCalledTimes(1);
+
+    cleanup();
+  });
+
+  it("deduplicates a callback across overlapping native listener registrations", async () => {
+    const urlHandlers = [];
+    const session = {
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      user: { id: "u1" },
+    };
+    const exchangeCodeForSession = vi.fn(async () => ({
+      data: { session },
+      error: null,
+    }));
+    const appPlugin = {
+      addListener: async (event, callback) => {
+        if (event === "appUrlOpen") urlHandlers.push(callback);
+        return { remove: vi.fn() };
+      },
+      getLaunchUrl: async () => ({ url: null }),
+    };
+    const options = {
+      supabaseClient: { auth: { exchangeCodeForSession } },
+      win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
+      appPlugin,
+      browserPlugin: { close: async () => {} },
+    };
+
+    const cleanupFirst = registerNativeListeners(options);
+    const cleanupSecond = registerNativeListeners(options);
+    await vi.waitFor(() => {
+      expect(urlHandlers).toHaveLength(2);
+    });
+
+    const callback = { url: "com.tixar.app://auth-callback?code=strict_mode_pkce" };
+    await Promise.all(urlHandlers.map((handler) => handler(callback)));
+
+    expect(exchangeCodeForSession).toHaveBeenCalledTimes(1);
+    cleanupFirst();
+    cleanupSecond();
+  });
+
   it("validates OAuth/Magic Link callback URLs and rejects untrusted origins or missing credentials", async () => {
     let exchangedCode = null;
     let setSessionTokens = null;
@@ -165,11 +244,27 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
       auth: {
         async exchangeCodeForSession(code) {
           exchangedCode = code;
-          return { data: { session: { user: { id: "u1" } } }, error: null };
+          return {
+            data: {
+              session: {
+                expires_at: Math.floor(Date.now() / 1000) + 3600,
+                user: { id: "u1" },
+              },
+            },
+            error: null,
+          };
         },
         async setSession(tokens) {
           setSessionTokens = tokens;
-          return { data: { session: { user: { id: "u1" } } }, error: null };
+          return {
+            data: {
+              session: {
+                expires_at: Math.floor(Date.now() / 1000) + 3600,
+                user: { id: "u1" },
+              },
+            },
+            error: null,
+          };
         },
       },
     };
@@ -195,6 +290,13 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     );
     expect(magicRes.handled).toBe(true);
     expect(setSessionTokens).toEqual({ access_token: "at_1", refresh_token: "rt_1" });
+
+    const providerError = await handleAuthCallbackUrl(
+      "com.tixar.app://auth-callback?error=access_denied&error_description=User%20cancelled",
+      mockSupabase
+    );
+    expect(providerError.handled).toBe(false);
+    expect(providerError.reason).toBe("User cancelled");
   });
 
   it("handles Android hardware Back priority (overlay -> route back -> root exit)", () => {
@@ -274,6 +376,9 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(buildGradle).toContain("minifyEnabled true");
     expect(buildGradle).toContain("shrinkResources true");
     expect(buildGradle).toContain("signingConfigs");
+    expect(buildGradle).not.toContain("credentials-play-services-auth");
+    expect(buildGradle).not.toContain("googleid");
+    expect(mainActivity).not.toContain("NativeGoogleAuth");
   });
 
   it("configures Supabase PKCE, AuthModal native redirect, and AuthProvider onAuthHandled wiring", () => {
@@ -308,6 +413,8 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     expect(authProviderSrc).toContain("onAuthHandled:");
     expect(authProviderSrc).toContain('event === "SIGNED_IN"');
     expect(authProviderSrc).toContain('event !== "TOKEN_REFRESHED"');
+    expect(authProviderSrc).toContain("pendingFinalizationsRef");
+    expect(authProviderSrc).toContain("isSessionUsable(activeSession)");
   });
 
   it("invokes onAuthHandled on cold-start getLaunchUrl callback", async () => {
@@ -320,7 +427,13 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     const mockSupabase = {
       auth: {
         exchangeCodeForSession: async (code) => ({
-          data: { session: { access_token: "tok", user: { id: `user_${code}` } } },
+          data: {
+            session: {
+              access_token: "tok",
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+              user: { id: `user_${code}` },
+            },
+          },
           error: null,
         }),
       },
@@ -352,6 +465,19 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     const errors = [];
     let browserFinishedHandler = null;
     let urlHandler = null;
+
+    await startGoogleOAuth({
+      supabaseClient: {
+        auth: {
+          signInWithOAuth: async () => ({
+            data: { url: "https://example.supabase.co/auth/v1/authorize" },
+            error: null,
+          }),
+        },
+      },
+      win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
+      browserPlugin: { open: async () => {} },
+    });
 
     const cleanup = registerNativeListeners({
       supabaseClient: {
@@ -389,89 +515,14 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     });
 
     browserFinishedHandler();
-    expect(cancelCount).toBe(1);
+    await vi.waitFor(() => {
+      expect(cancelCount).toBe(1);
+    }, { timeout: 2000 });
 
     await urlHandler({ url: "com.tixar.app://auth-callback?code=bad_code" });
     expect(errors).toEqual(["PKCE exchange rejected"]);
 
     cleanup();
-  });
-
-  it("uses NativeGoogleAuth + signInWithIdToken on Android when configured and handles cancellation", async () => {
-    const signInWithIdToken = vi.fn(async () => ({
-      data: { session: { access_token: "id_tok", user: { id: "u_native" } } },
-      error: null,
-    }));
-    const signInWithOAuth = vi.fn();
-    const browserOpen = vi.fn();
-
-    const okRes = await startGoogleOAuth({
-      supabaseClient: { auth: { signInWithIdToken, signInWithOAuth } },
-      win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
-      browserPlugin: { open: browserOpen },
-      nativeGoogleAuthPlugin: {
-        signIn: async ({ serverClientId }) => ({
-          idToken: `tok_for_${serverClientId}`,
-          nonce: "raw_nonce_123",
-        }),
-      },
-      googleWebClientId: "12345.apps.googleusercontent.com",
-    });
-
-    expect(okRes.native).toBe(true);
-    expect(signInWithIdToken).toHaveBeenCalledWith({
-      provider: "google",
-      token: "tok_for_12345.apps.googleusercontent.com",
-      nonce: "raw_nonce_123",
-    });
-    expect(signInWithOAuth).not.toHaveBeenCalled();
-    expect(browserOpen).not.toHaveBeenCalled();
-
-    const cancelRes = await startGoogleOAuth({
-      supabaseClient: { auth: { signInWithIdToken, signInWithOAuth } },
-      win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
-      browserPlugin: { open: browserOpen },
-      nativeGoogleAuthPlugin: {
-        signIn: async () => {
-          const err = new Error("User cancelled");
-          err.code = "CANCELLED";
-          throw err;
-        },
-      },
-      googleWebClientId: "12345.apps.googleusercontent.com",
-    });
-
-    expect(cancelRes.cancelled).toBe(true);
-    expect(signInWithOAuth).not.toHaveBeenCalled();
-  });
-
-  it("registers and uses the native Google plugin by default", async () => {
-    nativeGoogleAuthSignIn.mockReset();
-    nativeGoogleAuthSignIn.mockResolvedValue({
-      idToken: "native_id_token",
-      nonce: "raw_nonce",
-    });
-    const signInWithIdToken = vi.fn(async () => ({
-      data: { session: { access_token: "id_tok", user: { id: "u_native" } } },
-      error: null,
-    }));
-
-    const result = await startGoogleOAuth({
-      supabaseClient: {
-        auth: {
-          signInWithOAuth: vi.fn(),
-          signInWithIdToken,
-        },
-      },
-      win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
-      googleWebClientId: "12345.apps.googleusercontent.com",
-    });
-
-    expect(nativeGoogleAuthSignIn).toHaveBeenCalledWith({
-      serverClientId: "12345.apps.googleusercontent.com",
-    });
-    expect(result.native).toBe(true);
-    nativeGoogleAuthSignIn.mockReset();
   });
 
   it("rejects callbacks when Supabase returns a null session", async () => {
@@ -488,6 +539,25 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
     );
 
     expect(nullSessionRes.handled).toBe(false);
-    expect(nullSessionRes.reason).toBe("missing_session");
+    expect(nullSessionRes.reason).toBe("Supabase did not return an active session.");
+
+    const expiredSessionRes = await handleAuthCallbackUrl(
+      "com.tixar.app://auth-callback?code=expired_session_code",
+      {
+        auth: {
+          exchangeCodeForSession: async () => ({
+            data: {
+              session: {
+                expires_at: Math.floor(Date.now() / 1000) - 1,
+                user: { id: "u1" },
+              },
+            },
+            error: null,
+          }),
+        },
+      }
+    );
+    expect(expiredSessionRes.handled).toBe(false);
+    expect(expiredSessionRes.reason).toBe("The sign-in session expired. Please try again.");
   });
 });

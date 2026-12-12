@@ -65,10 +65,23 @@ export const supabase = supabaseInstance || {
   from: () => createSafeQueryBuilder(),
 };
 
+export function isSessionUsable(session, now = Date.now()) {
+  const expiresAt = Number(session?.expires_at);
+  return Number.isFinite(expiresAt) && expiresAt * 1000 > now;
+}
+
 export function getActiveSession() {
   try {
     const raw = localStorage.getItem("shifter_cached_session");
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+
+    const session = JSON.parse(raw);
+    if (!isSessionUsable(session)) {
+      localStorage.removeItem("shifter_cached_session");
+      return null;
+    }
+
+    return session;
   } catch {
     return null;
   }

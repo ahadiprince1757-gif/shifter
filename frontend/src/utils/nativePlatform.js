@@ -1,7 +1,7 @@
 
 import { App } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
-import { registerPlugin } from "@capacitor/core";
+import { isSessionUsable } from "../supabase";
 
 /**
  * Native Capacitor Platform Utilities (Phase 3)
@@ -14,8 +14,28 @@ import { registerPlugin } from "@capacitor/core";
 
 export const NATIVE_APP_ID = "com.tixar.app";
 export const NATIVE_AUTH_REDIRECT_URL = `${NATIVE_APP_ID}://auth-callback`;
-const NativeGoogleAuth = registerPlugin("NativeGoogleAuth");
-const AUTH_REQUEST_TIMEOUT_MS = 15000;
+const AUTH_REQUEST_TIMEOUT_MS = 30000;
+let nativeOAuthPending = false;
+let nativeOAuthCallbackReceived = false;
+const processedAuthCallbackUrls = new Set();
+const processingAuthCallbackUrls = new Set();
+
+function isAllowedAuthCallbackUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const isAllowedCustomScheme =
+      parsed.protocol.toLowerCase() === `${NATIVE_APP_ID}:` &&
+      parsed.host.toLowerCase() === "auth-callback";
+    const isAllowedHttpsOrigin =
+      parsed.protocol === "https:" &&
+      (parsed.origin === "https://tixar-iota.vercel.app" ||
+        parsed.origin === "https://localhost");
+
+    return isAllowedCustomScheme || isAllowedHttpsOrigin;
+  } catch {
+    return false;
+  }
+}
 
 async function withAuthTimeout(promise, label, timeoutMs = AUTH_REQUEST_TIMEOUT_MS) {
   let timerId = null;
@@ -66,51 +86,15 @@ export async function startGoogleOAuth({
   supabaseClient,
   win = typeof window !== "undefined" ? window : null,
   browserPlugin = Browser,
-  nativeGoogleAuthPlugin = NativeGoogleAuth,
-  googleWebClientId = typeof import.meta !== "undefined" && import.meta.env
-    ? import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID || ""
-    : "",
 } = {}) {
   if (!supabaseClient?.auth?.signInWithOAuth) {
     throw new Error("Supabase authentication is unavailable.");
   }
 
   const isNative = isNativeCapacitor(win);
-
-  if (
-    isNative &&
-    googleWebClientId &&
-    typeof nativeGoogleAuthPlugin?.signIn === "function" &&
-    typeof supabaseClient.auth.signInWithIdToken === "function"
-  ) {
-    let credentialResult = null;
-    try {
-      credentialResult = await nativeGoogleAuthPlugin.signIn({
-        serverClientId: googleWebClientId,
-      });
-    } catch (nativeErr) {
-      if (nativeErr?.code === "CANCELLED") {
-        return { cancelled: true };
-      }
-      console.warn(
-        "[Tixar Auth] Native Google Credential Manager unavailable, falling back to browser OAuth:",
-        nativeErr?.message || nativeErr
-      );
-    }
-
-    const idToken = credentialResult?.idToken;
-    if (idToken) {
-      const { data: idData, error: idError } = await withAuthTimeout(
-        supabaseClient.auth.signInWithIdToken({
-          provider: "google",
-          token: idToken,
-          ...(credentialResult?.nonce ? { nonce: credentialResult.nonce } : {}),
-        }),
-        "Google sign-in"
-      );
-      if (idError) throw idError;
-      return { native: true, ...idData };
-    }
+  if (isNative) {
+    nativeOAuthPending = false;
+    nativeOAuthCallbackReceived = false;
   }
 
   const { data, error } = await withAuthTimeout(
@@ -135,7 +119,13 @@ export async function startGoogleOAuth({
       throw new Error("Capacitor Browser is unavailable.");
     }
 
-    await browserPlugin.open({ url: data.url });
+    nativeOAuthPending = true;
+    try {
+      await browserPlugin.open({ url: data.url });
+    } catch (openError) {
+      nativeOAuthPending = false;
+      throw openError;
+    }
   }
 
   return data;
@@ -156,18 +146,7 @@ export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
     return { handled: false, reason: "malformed_url" };
   }
 
-  const isAllowedCustomScheme =
-    parsed.protocol.toLowerCase() === `${NATIVE_APP_ID.toLowerCase()}:` &&
-    parsed.host.toLowerCase() === "auth-callback";
-
-  const isAllowedHttpsOrigin =
-    parsed.protocol === "https:" &&
-    (
-      parsed.origin === "https://tixar-iota.vercel.app" ||
-      parsed.origin === "https://localhost"
-    );
-
-  if (!isAllowedCustomScheme && !isAllowedHttpsOrigin) {
+  if (!isAllowedAuthCallbackUrl(rawUrl)) {
     return { handled: false, reason: "untrusted_callback_origin" };
   }
 
@@ -176,21 +155,37 @@ export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
     String(parsed.hash || "").replace(/^#/, "")
   );
 
+  const callbackError =
+    queryParams.get("error") || hashParams.get("error");
+  if (callbackError) {
+    return {
+      handled: false,
+      reason:
+        queryParams.get("error_description") ||
+        hashParams.get("error_description") ||
+        callbackError,
+    };
+  }
+
   const code = queryParams.get("code");
 
-  if (
-    code &&
-    typeof supabaseClient.auth.exchangeCodeForSession === "function"
-  ) {
+  if (code) {
+    if (typeof supabaseClient.auth.exchangeCodeForSession !== "function") {
+      return { handled: false, reason: "session_exchange_unavailable" };
+    }
     const { data, error } = await withAuthTimeout(
       supabaseClient.auth.exchangeCodeForSession(code),
       "Sign-in verification"
     );
 
-    if (error || !data?.session) {
+    if (error || !isSessionUsable(data?.session)) {
       return {
         handled: false,
-        reason: error?.message || "missing_session",
+        reason:
+          error?.message ||
+          (data?.session
+            ? "The sign-in session expired. Please try again."
+            : "Supabase did not return an active session."),
       };
     }
 
@@ -222,10 +217,14 @@ export async function handleAuthCallbackUrl(rawUrl, supabaseClient) {
       "Session activation"
     );
 
-    if (error || !data?.session) {
+    if (error || !isSessionUsable(data?.session)) {
       return {
         handled: false,
-        reason: error?.message || "missing_session",
+        reason:
+          error?.message ||
+          (data?.session
+            ? "The sign-in session expired. Please try again."
+            : "Supabase did not return an active session."),
       };
     }
 
@@ -298,20 +297,30 @@ export function registerNativeListeners({
   let urlSub = null;
   let backSub = null;
   let browserSub = null;
-
-  // Prevent duplicate and concurrent processing of callback URLs.
-  const processedUrls = new Set();
-  const processingUrls = new Set();
+  let cancellationTimer = null;
 
   const processCallback = async (url) => {
-    if (!url || processedUrls.has(url) || processingUrls.has(url)) {
+    if (
+      disposed ||
+      !url ||
+      processedAuthCallbackUrls.has(url) ||
+      processingAuthCallbackUrls.has(url)
+    ) {
       return;
     }
 
-    processingUrls.add(url);
+    const isExpectedCallback = isAllowedAuthCallbackUrl(url);
+    processedAuthCallbackUrls.add(url);
+    processingAuthCallbackUrls.add(url);
+    if (isExpectedCallback) {
+      nativeOAuthCallbackReceived = true;
+      if (cancellationTimer !== null) clearTimeout(cancellationTimer);
+      cancellationTimer = null;
+    }
 
     try {
       const result = await handleAuthCallbackUrl(url, supabaseClient);
+      if (disposed) return;
 
       if (!result.handled) {
         console.warn(
@@ -324,21 +333,10 @@ export function registerNativeListeners({
         return;
       }
 
-      processedUrls.add(url);
-
       console.info(
         "[Tixar Auth] Native callback processed:",
         result.mode
       );
-
-      try {
-        await browserPlugin?.close?.();
-      } catch (error) {
-        console.warn(
-          "[Tixar Auth] Could not close OAuth browser:",
-          error
-        );
-      }
 
       if (typeof onAuthHandled === "function") {
         await onAuthHandled(result);
@@ -349,7 +347,15 @@ export function registerNativeListeners({
         onAuthError(error?.message || "callback_processing_failed");
       }
     } finally {
-      processingUrls.delete(url);
+      processingAuthCallbackUrls.delete(url);
+      if (isExpectedCallback) {
+        nativeOAuthPending = false;
+        try {
+          await browserPlugin?.close?.();
+        } catch (error) {
+          console.warn("[Tixar Auth] Could not close OAuth browser:", error);
+        }
+      }
     }
   };
   const registerListeners = async () => {
@@ -389,9 +395,14 @@ export function registerNativeListeners({
 
       if (typeof browserPlugin?.addListener === "function") {
         browserSub = await browserPlugin.addListener("browserFinished", () => {
-          if (processingUrls.size === 0 && typeof onAuthCancel === "function") {
-            onAuthCancel();
-          }
+          if (!nativeOAuthPending || nativeOAuthCallbackReceived) return;
+          if (cancellationTimer !== null) clearTimeout(cancellationTimer);
+          cancellationTimer = setTimeout(() => {
+            cancellationTimer = null;
+            if (!nativeOAuthPending || nativeOAuthCallbackReceived) return;
+            nativeOAuthPending = false;
+            onAuthCancel?.();
+          }, 1000);
         });
       }
 
@@ -417,6 +428,9 @@ export function registerNativeListeners({
         "[Tixar Native] Listener registration failed:",
         error
       );
+      if (typeof onAuthError === "function") {
+        onAuthError(error?.message || "native_listener_registration_failed");
+      }
     }
   };
 
@@ -424,6 +438,7 @@ export function registerNativeListeners({
 
   return () => {
     disposed = true;
+    if (cancellationTimer !== null) clearTimeout(cancellationTimer);
 
     Promise.resolve(urlSub?.remove?.()).catch((error) => {
       console.warn("[Tixar Native] URL listener cleanup failed:", error);

@@ -1,0 +1,10 @@
+gradle.beforeProject { project ->
+    def buildPath = project.path.replaceAll("[^A-Za-z0-9._-]", "_")
+    if (!buildPath) {
+        buildPath = "root"
+    }
+
+    project.layout.buildDirectory.set(
+        new File(System.getProperty("java.io.tmpdir"), "shifter-gradle-builds/${buildPath}")
+    )
+}
