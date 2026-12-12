@@ -2,6 +2,19 @@ import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const { nativeGoogleAuthSignIn, registerPluginMock } = vi.hoisted(() => {
+  const nativeGoogleAuthSignIn = vi.fn();
+  return {
+    nativeGoogleAuthSignIn,
+    registerPluginMock: vi.fn(() => ({ signIn: nativeGoogleAuthSignIn })),
+  };
+});
+
+vi.mock("@capacitor/core", () => ({
+  registerPlugin: registerPluginMock,
+}));
+
 import {
   NATIVE_AUTH_REDIRECT_URL,
   isNativeCapacitor,
@@ -430,6 +443,35 @@ describe("Phase 3 — Android Native Integration & Production Hardening", () => 
 
     expect(cancelRes.cancelled).toBe(true);
     expect(signInWithOAuth).not.toHaveBeenCalled();
+  });
+
+  it("registers and uses the native Google plugin by default", async () => {
+    nativeGoogleAuthSignIn.mockReset();
+    nativeGoogleAuthSignIn.mockResolvedValue({
+      idToken: "native_id_token",
+      nonce: "raw_nonce",
+    });
+    const signInWithIdToken = vi.fn(async () => ({
+      data: { session: { access_token: "id_tok", user: { id: "u_native" } } },
+      error: null,
+    }));
+
+    const result = await startGoogleOAuth({
+      supabaseClient: {
+        auth: {
+          signInWithOAuth: vi.fn(),
+          signInWithIdToken,
+        },
+      },
+      win: { Capacitor: { isNativePlatform: () => true, platform: "android" } },
+      googleWebClientId: "12345.apps.googleusercontent.com",
+    });
+
+    expect(nativeGoogleAuthSignIn).toHaveBeenCalledWith({
+      serverClientId: "12345.apps.googleusercontent.com",
+    });
+    expect(result.native).toBe(true);
+    nativeGoogleAuthSignIn.mockReset();
   });
 
   it("rejects callbacks when Supabase returns a null session", async () => {

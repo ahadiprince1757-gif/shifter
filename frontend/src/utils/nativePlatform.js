@@ -1,6 +1,7 @@
 
 import { App } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
+import { registerPlugin } from "@capacitor/core";
 
 /**
  * Native Capacitor Platform Utilities (Phase 3)
@@ -13,6 +14,7 @@ import { Browser } from "@capacitor/browser";
 
 export const NATIVE_APP_ID = "com.tixar.app";
 export const NATIVE_AUTH_REDIRECT_URL = `${NATIVE_APP_ID}://auth-callback`;
+const NativeGoogleAuth = registerPlugin("NativeGoogleAuth");
 const AUTH_REQUEST_TIMEOUT_MS = 15000;
 
 async function withAuthTimeout(promise, label, timeoutMs = AUTH_REQUEST_TIMEOUT_MS) {
@@ -64,7 +66,7 @@ export async function startGoogleOAuth({
   supabaseClient,
   win = typeof window !== "undefined" ? window : null,
   browserPlugin = Browser,
-  nativeGoogleAuthPlugin = win?.Capacitor?.Plugins?.NativeGoogleAuth || null,
+  nativeGoogleAuthPlugin = NativeGoogleAuth,
   googleWebClientId = typeof import.meta !== "undefined" && import.meta.env
     ? import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID || ""
     : "",
