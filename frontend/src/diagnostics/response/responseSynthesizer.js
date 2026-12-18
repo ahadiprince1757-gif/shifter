@@ -12,6 +12,7 @@ import {
   LEARNING_DIAGNOSIS_STATES,
   DIAGNOSIS_CATEGORIES,
 } from "../../domain/contracts/LearningDiagnosisContract.js";
+import { decideUniversalFeedback } from "./feedbackDecisionEngine.js";
 
 function cleanRuleText(text) {
   const s = String(text || "").trim();
@@ -70,7 +71,19 @@ export function synthesizeHumanResponse({
   question,
   skill,
   expectedAnswer = "",
+  evaluation = null,
 }) {
+  const universalFeedback = decideUniversalFeedback({
+    state,
+    evidence,
+    diagnosis,
+    repair,
+    question,
+    skill,
+    expectedAnswer,
+    evaluation,
+  });
+
   const rightWay = buildRightWay({ question, repair, expectedAnswer });
   const remember = buildRememberText({ repair, question, skill, expectedAnswer });
 
@@ -85,6 +98,7 @@ export function synthesizeHumanResponse({
       whyYourThinkingBroke: "",
       rightWay,
       remember,
+      universalFeedback,
     };
   }
 
@@ -120,6 +134,7 @@ export function synthesizeHumanResponse({
       whyYourThinkingBroke,
       rightWay,
       remember,
+      universalFeedback,
     };
   }
 
@@ -176,5 +191,6 @@ export function synthesizeHumanResponse({
     whyYourThinkingBroke: cleanRuleText(whyYourThinkingBroke),
     rightWay,
     remember,
+    universalFeedback,
   };
 }

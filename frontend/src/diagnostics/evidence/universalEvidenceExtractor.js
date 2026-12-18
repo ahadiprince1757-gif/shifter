@@ -23,6 +23,7 @@ import {
 } from "../../domain/contracts/EvidenceBundleContract.js";
 import { analyzeArithmeticSteps } from "../analyzers/arithmeticStepAnalyzer.js";
 import { analyzeStudentSteps } from "../analyzers/stepAnalyzer.js";
+import { evaluateWorkingSteps } from "../../domain/evaluation/stepEvaluator.js";
 import { isKeyboardMash } from "../engine/inputClassifier.js";
 import { isUninterpretableInput } from "../engine/studentReasoningAnalyzer.js";
 import { SUBJECT_MISCONCEPTIONS } from "../knowledge/subjectMisconceptions.js";
@@ -853,6 +854,12 @@ export function buildEvidenceBundle(submission = {}, questionOrEval = null, mayb
     idCounter,
   });
 
+  const structuredWorkEval = evaluateWorkingSteps(
+    userWork,
+    question,
+    studentAnswer
+  );
+
   return createEvidenceBundle({
     studentAnswer,
     working: userWork,
@@ -865,7 +872,14 @@ export function buildEvidenceBundle(submission = {}, questionOrEval = null, mayb
     },
     reasoningTrace: workObs.reasoningTrace,
     questionContract,
-    stepAnalysis: workObs.stepAnalysis,
+    stepAnalysis: {
+      ...(workObs.stepAnalysis || {}),
+      structuredSteps: structuredWorkEval.steps,
+      isWorkCorrect: structuredWorkEval.isWorkCorrect,
+      firstInvalidStepIndex: structuredWorkEval.firstInvalidStepIndex,
+      domain: structuredWorkEval.domain,
+      ruleViolated: structuredWorkEval.ruleViolated,
+    },
   });
 }
 

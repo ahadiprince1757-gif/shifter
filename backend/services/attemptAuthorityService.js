@@ -13,6 +13,9 @@ const {
   createVersionStamp,
   extractClientObservations,
 } = require("../contracts/authorityContract");
+const backendIntelligence = require("../intelligence");
+const { sanitizeEvaluationResultForClient } = require("../contracts/safeDtoSanitizer");
+const { resolveAuthoritativeQuestion } = require("./curriculumProtectionService");
 
 function normalizeAnswerText(s) {
   return String(s || "")
@@ -180,19 +183,40 @@ async function evaluateAuthoritativeAttempt({
     questionId: body.question_id,
   });
 
-  const question =
-    typeof resolveQuestion === "function" ? await resolveQuestion(parsed, body) : null;
+  const resolvedAuth = await resolveAuthoritativeQuestion({
+    parsed,
+    body,
+    resolveQuestion,
+  });
+  const question = resolvedAuth.question;
 
   let serverIsCorrect = false;
   let serverScore = 0;
   let serverGrade = "inconclusive";
   let authorityStatus = AUTHORITY_STATUS.INCONCLUSIVE;
+  let safeEvaluation = null;
 
   if (question) {
-    const graded = gradeCanonicalQuestion(question, userAnswer);
-    serverIsCorrect = graded.isCorrect;
-    serverScore = graded.score;
-    serverGrade = graded.grade;
+    const evalResult = await backendIntelligence.evaluateSubmission({
+      submission: {
+        submissionId,
+        answer: userAnswer,
+        work: userWork,
+        subjectId: parsed.sid || question.subject || "general",
+        topicId: parsed.topic || question.topic || null,
+      },
+      question: {
+        ...question,
+        subject: question.subject || parsed.sid || "general",
+      },
+      // Server enforces authoritative evaluator version; client cannot downgrade it
+      evaluatorVersion: "1.0.0",
+    });
+
+    serverIsCorrect = Boolean(evalResult?.isCorrect);
+    serverGrade = evalResult?.grade || (serverIsCorrect ? "correct" : "incorrect");
+    serverScore = serverIsCorrect ? 100 : serverGrade === "partial" ? 50 : 0;
+    safeEvaluation = sanitizeEvaluationResultForClient(evalResult);
 
     const clientDisagrees =
       (typeof clientObs.client_is_correct === "boolean" &&
@@ -288,6 +312,10 @@ async function evaluateAuthoritativeAttempt({
     client_is_correct: clientObs.client_is_correct,
     client_score: clientObs.client_score,
     overridden: authorityStatus === AUTHORITY_STATUS.SERVER_OVERRIDDEN,
+    evaluator_version: resolvedAuth.evaluator_version,
+    curriculum_version: resolvedAuth.curriculum_version,
+    version_mismatch: resolvedAuth.version_mismatch,
+    evaluation: safeEvaluation,
     version_stamp: versionStamp,
   };
 }

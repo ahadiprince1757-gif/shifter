@@ -28,6 +28,27 @@ export function createEvaluationResult({
   questionWhy = "",
   method = "deterministic",
   confidence = 1.0,
+  evaluationState = null,
+  isFormCompliant = true,
+  isWorkCorrect = null,
+  firstInvalidStepIndex = -1,
+  reasoningValidity = "not_evaluated",
+  missingRequirements = [],
+  evaluationId = null,
+  actionId = null,
+  evaluatedAt = null,
+  requirementEvaluated = null,
+  evidenceSufficient = null,
+  submissionId = null,
+  evaluatorId = null,
+  evaluatorVersion = null,
+  evaluationMode = "retrospective",
+  requirementsEvaluated = [],
+  requirementsSatisfied = [],
+  requirementsViolated = [],
+  actionEvaluations = [],
+  firstInvalidActionIndex = -1,
+  sequenceAnalysis = null,
 }) {
   return {
     isCorrect: Boolean(isCorrect),
@@ -48,6 +69,40 @@ export function createEvaluationResult({
     questionWhy: String(questionWhy || ""),
     method: String(method || "deterministic"),
     confidence: Number(confidence || 1.0),
+    evaluationState:
+      evaluationState ||
+      (grade === GRADE_STATUS.BLANK
+        ? "INCOMPLETE"
+        : grade === GRADE_STATUS.UNGRADABLE
+        ? "INCONCLUSIVE"
+        : grade === GRADE_STATUS.PARTIAL
+        ? "PARTIALLY_CORRECT"
+        : isCorrect
+        ? "CORRECT"
+        : "INCORRECT"),
+    isFormCompliant: isFormCompliant !== false,
+    isWorkCorrect: typeof isWorkCorrect === "boolean" ? isWorkCorrect : null,
+    firstInvalidStepIndex: Number.isInteger(firstInvalidStepIndex) ? firstInvalidStepIndex : -1,
+    reasoningValidity: String(reasoningValidity || "not_evaluated"),
+    missingRequirements: Array.isArray(missingRequirements) ? missingRequirements.map(String) : [],
+    evaluationId: evaluationId || `eval_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    actionId: actionId || null,
+    evaluatedAt: evaluatedAt || new Date().toISOString(),
+    requirementEvaluated: requirementEvaluated || null,
+    evidenceSufficient:
+      typeof evidenceSufficient === "boolean"
+        ? evidenceSufficient
+        : grade !== GRADE_STATUS.UNGRADABLE,
+    submissionId: submissionId || null,
+    evaluatorId: evaluatorId || null,
+    evaluatorVersion: evaluatorVersion || null,
+    evaluationMode: evaluationMode || "retrospective",
+    requirementsEvaluated: Array.isArray(requirementsEvaluated) ? [...requirementsEvaluated] : [],
+    requirementsSatisfied: Array.isArray(requirementsSatisfied) ? [...requirementsSatisfied] : [],
+    requirementsViolated: Array.isArray(requirementsViolated) ? [...requirementsViolated] : [],
+    actionEvaluations: Array.isArray(actionEvaluations) ? [...actionEvaluations] : [],
+    firstInvalidActionIndex: Number.isInteger(firstInvalidActionIndex) ? firstInvalidActionIndex : -1,
+    sequenceAnalysis: sequenceAnalysis && typeof sequenceAnalysis === "object" ? sequenceAnalysis : null,
   };
 }
 

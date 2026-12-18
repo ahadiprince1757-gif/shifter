@@ -230,6 +230,7 @@ function LearnFlow({
         {loop.phase === SESSION_PHASES.QUIZ &&
           (hasQuestions ? (
             <QuizPhase
+              subject={subject}
               topic={topic}
               qIdx={loop.qIdx}
               curQ={loop.currentQuestion}

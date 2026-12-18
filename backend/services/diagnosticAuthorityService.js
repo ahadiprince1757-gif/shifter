@@ -12,45 +12,25 @@
  *   (`retest_submission_id`) matching `Diagnosed Skill === Repair Skill === Retest Skill`.
  */
 
-const path = require("node:path");
-const { pathToFileURL } = require("node:url");
 const {
   AUTHORITY_STATUS,
   createVersionStamp,
 } = require("../contracts/authorityContract");
-
-let _enginesPromise = null;
+const { sanitizeLearningDiagnosisForClient } = require("../contracts/safeDtoSanitizer");
+const backendIntelligence = require("../intelligence");
 
 async function loadCanonicalEngines() {
-  if (!_enginesPromise) {
-    const engineUrl = pathToFileURL(
-      path.resolve(__dirname, "../../frontend/src/domain/diagnostics/engine/DiagnosticEngine.js")
-    ).href;
-    const graderUrl = pathToFileURL(
-      path.resolve(__dirname, "../../frontend/src/utils/grader.js")
-    ).href;
-
-    _enginesPromise = Promise.all([import(engineUrl), import(graderUrl)]).then(
-      ([diagMod, graderMod]) => ({
-        DiagnosticEngine: diagMod.DiagnosticEngine,
-        canonicalEngine: new diagMod.DiagnosticEngine(),
-        evaluateAnswer: graderMod.evaluateAnswer,
-      })
-    );
-  }
-  return _enginesPromise;
+  return backendIntelligence.loadModules();
 }
 
 async function runCanonicalDiagnosis({ submission = {}, question = {}, evaluation = null }) {
-  const { canonicalEngine, evaluateAnswer } = await loadCanonicalEngines();
   const resolvedEval =
     evaluation ||
-    evaluateAnswer(
-      submission.studentAnswer ?? submission.answer ?? "",
+    (await backendIntelligence.evaluateSubmission({
+      submission,
       question,
-      submission.userWork ?? submission.work ?? ""
-    );
-  return canonicalEngine.diagnose({
+    }));
+  return backendIntelligence.diagnoseSubmission({
     submission,
     question,
     evaluation: resolvedEval,
@@ -202,7 +182,9 @@ async function evaluateAuthoritativeMistake({
     server_skill_id: serverSkillId,
     server_diagnosis_category: serverCategory,
     server_evidence_ids: serverEvidenceIds,
-    server_diagnosis: serverDiagnosis,
+    server_diagnosis: serverDiagnosis
+      ? sanitizeLearningDiagnosisForClient(serverDiagnosis, authorityStatus)
+      : null,
     client_skill_id: clientSkillId,
     overridden: authorityStatus === AUTHORITY_STATUS.SERVER_OVERRIDDEN,
     version_stamp: versionStamp,

@@ -28,7 +28,7 @@ import {
   MISSING_RETEST_SKILL,
   INCONCLUSIVE_DIAGNOSIS_NO_REPAIR,
 } from "../../domain/contracts/RepairVerificationContract.js";
-import { evaluateAnswer } from "../../utils/grader.js";
+import { universalEvaluationCoordinator } from "../../domain/evaluation/index.js";
 import { mistakeRepo } from "../../infrastructure/repositories/MistakeRepository.js";
 
 export {
@@ -58,12 +58,21 @@ export class VerifyRepairUseCase {
     originalQuestionIndex = null,
     retestSubmissionId = null,
     transitionMode = "confirmed", // "provisional" | "confirmed"
+    evidenceContext = null,
   }) {
     // ── 1. ENFORCE INVARIANT: DIAGNOSED SKILL === REPAIR SKILL === RETEST SKILL ──
     validateRetestSkill(retestQuestion, repairPlan, originalDiagnosis);
 
-    // ── 2. EVALUATE RETEST ANSWER (EVALUATION ONLY) ──
-    const evalResult = evaluateAnswer(studentAnswer, retestQuestion, userWork);
+    // ── 2. EVALUATE RETEST ANSWER (SINGLE AUTHORITATIVE COORDINATOR) ──
+    const evalResult = universalEvaluationCoordinator.evaluate({
+      submission: {
+        submissionId: retestSubmissionId || null,
+        answer: studentAnswer,
+        work: userWork,
+        subjectId: retestQuestion?.subject || retestQuestion?.subjectId || "general",
+      },
+      question: retestQuestion,
+    });
     const isPassed = Boolean(evalResult?.isCorrect);
 
     const verification = createRepairVerification({
@@ -73,6 +82,12 @@ export class VerifyRepairUseCase {
       isPassed,
       studentAnswer,
       retestSubmissionId,
+      evidenceContext: evidenceContext || {
+        isOriginal: false,
+        isCorrection: false,
+        wasAssisted: false,
+        assistanceLevel: null,
+      },
     });
 
     // ── 3. TRANSITION MISTAKE ONLY IF VERIFIED & PASSED (PRESERVING ORIGINAL DIAGNOSIS) ──

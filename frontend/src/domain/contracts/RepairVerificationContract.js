@@ -173,6 +173,7 @@ export function createRepairVerification({
   studentAnswer = "",
   retestSubmissionId = null,
   timestamp = null,
+  evidenceContext = null,
 }) {
   validateRetestSkill(retestQuestion, repairPlan, originalDiagnosis);
 
@@ -193,5 +194,18 @@ export function createRepairVerification({
     isPassed: Boolean(isPassed),
     studentAnswer: String(studentAnswer || ""),
     verifiedAt: timestamp || new Date().toISOString(),
+    evidenceContext: evidenceContext && typeof evidenceContext === "object"
+      ? Object.freeze({
+          isOriginal: Boolean(evidenceContext.isOriginal),
+          isCorrection: Boolean(evidenceContext.isCorrection),
+          wasAssisted: Boolean(evidenceContext.wasAssisted),
+          assistanceLevel: evidenceContext.assistanceLevel ?? null,
+        })
+      : Object.freeze({
+          isOriginal: false,
+          isCorrection: false,
+          wasAssisted: false,
+          assistanceLevel: null,
+        }),
   });
 }

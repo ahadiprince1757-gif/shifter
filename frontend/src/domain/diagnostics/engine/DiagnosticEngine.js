@@ -18,6 +18,7 @@ import { StrategySelector } from "./StrategySelector.js";
 import { EVIDENCE_STRENGTH } from "../../contracts/CandidateFindingContract.js";
 import { EVIDENCE_STATUS, EVIDENCE_TYPES } from "../../contracts/EvidenceBundleContract.js";
 import { buildEvidenceBundle } from "../../../diagnostics/evidence/universalEvidenceExtractor.js";
+import { findKnownMisconception } from "../../../diagnostics/knowledge/misconceptionRegistry.js";
 import { synthesizeHumanResponse } from "../../../diagnostics/response/responseSynthesizer.js";
 import {
   createLearningDiagnosis,
@@ -80,11 +81,19 @@ export class DiagnosticEngine {
 
     const evidenceBundle = buildEvidenceBundle(submission, question, evaluation);
     const qc = evidenceBundle.questionContract;
-    const smallestSkill = qc?.skillId || question?.skillId || question?.topic || "general";
+    const explicitSkillId = qc?.skillId || question?.skillId || question?.skill_id || submission?.skillId || null;
+    const smallestSkill = explicitSkillId || question?.topic || "general";
+    const subtopicId = qc?.subtopicId || question?.subtopicId || submission?.subtopicId || null;
+    const subskillId = qc?.subskillId || question?.subskillId || submission?.subskillId || null;
     const skillName = qc?.skillName || question?.topic || "Core Concept";
 
-    // ── PATH 1: CORRECT SUBMISSION ───────────────────────────────────────────
-    if (evaluation?.isCorrect) {
+    const hasInvalidReasoning =
+      evaluation?.evaluationState === "INVALID_REASONING" ||
+      evaluation?.isWorkCorrect === false ||
+      evidenceBundle?.stepAnalysis?.isWorkCorrect === false;
+
+    // ── PATH 1: CORRECT SUBMISSION (only if reasoning is not invalid & form is compliant) ──
+    if (evaluation?.isCorrect && !hasInvalidReasoning && evaluation?.isFormCompliant !== false) {
       const hasEvidenceConfirmation =
         evidenceBundle.verified.length > 0 || (evidenceBundle.supported?.length || 0) > 0;
 
@@ -96,12 +105,18 @@ export class DiagnosticEngine {
         question,
         skill: { id: smallestSkill, name: skillName },
         expectedAnswer,
+        evaluation,
       });
 
       const diag = createLearningDiagnosis({
         state: LEARNING_DIAGNOSIS_STATES.CORRECT,
         subject: qc?.subject || question?.subject || "general",
         topic: qc?.topic || question?.topic || "general",
+        subtopicId,
+        diagnosedSkillId: explicitSkillId,
+        diagnosedSubskillId: subskillId,
+        evidenceSufficiency: "sufficient",
+        diagnosisStatus: "no_error",
         skill: { id: smallestSkill, name: skillName },
         evidence: evidenceBundle,
         diagnosis: null,
@@ -170,9 +185,19 @@ export class DiagnosticEngine {
     });
     const winnerStrategy = strategyCandidates[0] || null;
 
+    const knownMisconception =
+      userWork || evaluation?.isFormCompliant === false
+        ? findKnownMisconception({
+            studentAnswer,
+            userWork,
+            questionText: question?.q || question?.stem || question?.text || "",
+            expectedAnswer,
+          })
+        : null;
+
     const candidates = [
-      this._buildStepOrUnitCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer),
-      this._buildMisconceptionCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer),
+      this._buildStepOrUnitCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer, evaluation),
+      this._buildMisconceptionCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer, knownMisconception),
       this._buildOmissionCandidate(evidenceBundle, expectedAnswer),
       this._buildFinalDivergenceCandidate(evidenceBundle, expectedAnswer, studentAnswer),
     ].filter(Boolean);
@@ -221,14 +246,16 @@ export class DiagnosticEngine {
           : winner.theRightWay || winnerStrategy?.theRightWay || [],
     };
 
+    const retestProbe = winner.probe || knownMisconception?.probe || {
+      question: question?.q || `Apply ${skillName} to a fresh problem.`,
+      expectedConcept: qc?.targetConcept || skillName,
+      options: [], // Never leak [expectedAnswer, studentAnswer]
+      correctAnswer: null,
+    };
+
     const retest = {
       skillId: smallestSkill,
-      probe: {
-        question: question?.q || `Apply ${skillName} to a fresh problem.`,
-        expectedConcept: qc?.targetConcept || skillName,
-        options: [], // Never leak [expectedAnswer, studentAnswer]
-        correctAnswer: null,
-      },
+      probe: retestProbe,
     };
 
     assertSameSkill({
@@ -253,16 +280,32 @@ export class DiagnosticEngine {
       question,
       skill: { id: smallestSkill, name: skillName },
       expectedAnswer,
+      evaluation,
     });
 
     if (winner.preserveExactExplanation && winner.explanation) {
       humanResponse.whyYourThinkingBroke = winner.explanation;
     }
 
+    const violatedRequirement =
+      evaluation?.sequenceAnalysis?.violatedRequirement ||
+      evaluation?.requirementsViolated?.[0] ||
+      winner.brokenAt ||
+      null;
+    const evidenceSufficiency =
+      evaluation?.sequenceAnalysis?.evidenceSufficiency ||
+      (evaluation?.evidenceSufficient === false ? "insufficient" : "sufficient");
+
     const result = createLearningDiagnosis({
       state: LEARNING_DIAGNOSIS_STATES.DIAGNOSED,
       subject: qc?.subject || question?.subject || "general",
       topic: qc?.topic || question?.topic || "general",
+      subtopicId,
+      diagnosedSkillId: explicitSkillId,
+      diagnosedSubskillId: subskillId,
+      violatedRequirement,
+      evidenceSufficiency,
+      diagnosisStatus: explicitSkillId ? "confirmed" : "unresolved_skill",
       skill: { id: smallestSkill, name: skillName },
       evidence: evidenceBundle,
       diagnosis: {
@@ -299,7 +342,7 @@ export class DiagnosticEngine {
 
   // ── CANDIDATE BUILDERS ─────────────────────────────────────────────────────
 
-  _buildStepOrUnitCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer) {
+  _buildStepOrUnitCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer, evaluation = null) {
     const isNumClass = winnerStrategy?.strategyId === "number_classification";
     const stepBroken =
       !isNumClass &&
@@ -310,8 +353,23 @@ export class DiagnosticEngine {
         winnerStrategy.breakPoint?.brokenAt?.includes("slip") ||
         winnerStrategy.breakPoint?.brokenAt?.includes("violation"));
 
+    const structuredInvalid =
+      evidenceBundle.stepAnalysis?.isWorkCorrect === false &&
+      Array.isArray(evidenceBundle.stepAnalysis?.structuredSteps)
+        ? evidenceBundle.stepAnalysis.structuredSteps[
+            evidenceBundle.stepAnalysis.firstInvalidStepIndex
+          ] || null
+        : null;
+
+    const seqErr =
+      evaluation?.sequenceAnalysis && evaluation.sequenceAnalysis.firstErrorIndex >= 0
+        ? evaluation.sequenceAnalysis
+        : null;
+
     const isStepOrUnit =
       stepBroken ||
+      Boolean(structuredInvalid) ||
+      Boolean(seqErr) ||
       evidenceBundle.reconciliation === "STEP_BREAKDOWN" ||
       evidenceBundle.reconciliation === "FIRST_STEP_ERROR" ||
       evidenceBundle.reconciliation === "UNIT_ERROR";
@@ -329,12 +387,16 @@ export class DiagnosticEngine {
 
     const brokenAt =
       winnerStrategy?.breakPoint?.brokenAt ||
+      seqErr?.errorClassification ||
+      structuredInvalid?.ruleViolated ||
       evidenceBundle.stepAnalysis?.whereYourWorkingBrokeDown?.brokenAt ||
       (unitItems.length > 0 ? "unit_mismatch" : "step_breakdown");
 
     const explanation =
       winnerStrategy?.whyThisIsWrong?.[0] ||
       winnerStrategy?.breakPoint?.explanation ||
+      seqErr?.explanation ||
+      structuredInvalid?.explanation ||
       unitItems[0]?.meaning ||
       evidenceBundle.stepAnalysis?.whereYourWorkingBrokeDown?.explanation ||
       "Calculation diverged at step.";
@@ -354,7 +416,7 @@ export class DiagnosticEngine {
     };
   }
 
-  _buildMisconceptionCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer) {
+  _buildMisconceptionCandidate(evidenceBundle, winnerStrategy, expectedAnswer, studentAnswer, knownMisconception = null) {
     // Explicitly EXCLUDE final_answer and unit items so Level 2 never collides with Level 1 or Level 4
     // Enforce sufficient-evidence gate: low-confidence (< 0.55) or empty rule matches must NOT force a diagnosis
     const conceptualDivergent = evidenceBundle.divergent.filter(
@@ -371,10 +433,10 @@ export class DiagnosticEngine {
       winnerStrategy &&
       (winnerStrategy.errorType === "misconception" ||
         winnerStrategy.strategyId === "number_classification");
-    if (conceptualDivergent.length === 0 && !hasStrategyMisconception) return null;
+    if (conceptualDivergent.length === 0 && !hasStrategyMisconception && !knownMisconception) return null;
 
     let evidenceIds = conceptualDivergent.map((i) => i.id);
-    if (evidenceIds.length === 0 && hasStrategyMisconception && evidenceBundle.items.length > 0) {
+    if (evidenceIds.length === 0 && (hasStrategyMisconception || knownMisconception) && evidenceBundle.items.length > 0) {
       evidenceIds = [evidenceBundle.items[0].id];
     }
 
@@ -382,12 +444,14 @@ export class DiagnosticEngine {
     const brokenAt =
       winnerStrategy?.breakPoint?.brokenAt ||
       firstMeta.misconceptionId ||
+      knownMisconception?.errorType ||
       (conceptualDivergent[0]?.type === EVIDENCE_TYPES.CONTRADICTION ? "conceptual_contradiction" : "misconception");
 
     const explanation =
       winnerStrategy?.whyThisIsWrong?.[0] ||
       winnerStrategy?.breakPoint?.explanation ||
       firstMeta.whyThisIsWrong?.[0] ||
+      knownMisconception?.whyThisIsWrong?.[0] ||
       conceptualDivergent[0]?.meaning ||
       "Conceptual contradiction detected.";
 
@@ -395,14 +459,15 @@ export class DiagnosticEngine {
       level: 2,
       category: DIAGNOSIS_CATEGORIES.MISCONCEPTION,
       evidenceStrength:
-        conceptualDivergent[0]?.provenance === "DERIVED"
+        conceptualDivergent[0]?.provenance === "DERIVED" || Boolean(knownMisconception)
           ? EVIDENCE_STRENGTH.DERIVED
           : EVIDENCE_STRENGTH.INFERRED,
-      specificity: 0.85,
+      specificity: knownMisconception ? 0.9 : 0.85,
       brokenAt,
       explanation,
-      theRightWay: firstMeta.theRightWay || winnerStrategy?.theRightWay || null,
-      remember: firstMeta.remember || winnerStrategy?.remember || "",
+      theRightWay: firstMeta.theRightWay || winnerStrategy?.theRightWay || knownMisconception?.theRightWay || null,
+      remember: firstMeta.remember || winnerStrategy?.remember || knownMisconception?.remember || "",
+      probe: knownMisconception?.probe || null,
       preserveExactExplanation: true,
       evidenceIds,
       reason: {
@@ -489,6 +554,7 @@ export class DiagnosticEngine {
     brokenAt,
     explanation,
     evidenceIds,
+    evaluation = null,
   }) {
     const repair = {
       skillId: smallestSkill,
@@ -516,6 +582,7 @@ export class DiagnosticEngine {
       question,
       skill: { id: smallestSkill, name: skillName },
       expectedAnswer,
+      evaluation,
     });
 
     if (explanation) {

@@ -172,9 +172,13 @@ export function createQuestionContract(question = {}) {
   const sc = question.skillContract || {};
   return Object.freeze({
     skillId: sc.skillId || question.skillId || null,
+    subskillId: sc.subskillId || question.subskillId || null,
     skillName: sc.skillName || question.skillName || question.topic || "Core Concept",
     subject: question.subject || question.subjectId || "general",
     topic: question.topic || question.topicId || "general",
+    subtopicId: question.subtopicId || question.subtopic_id || null,
+    learningObjectiveId: question.learningObjectiveId || question.learning_objective_id || null,
+    curriculumVersion: question.curriculumVersion || null,
     targetConcept: sc.targetConcept || question.targetConcept || null,
     requiredEvidence: Array.isArray(sc.requiredEvidence || question.requiredEvidence)
       ? [...(sc.requiredEvidence || question.requiredEvidence)]
@@ -190,6 +194,61 @@ export function createQuestionContract(question = {}) {
   });
 }
 
+export function createLearnerAction({
+  actionId = null,
+  submissionId,
+  sequenceNo,
+  actionType = "step_entry",
+  content = "",
+  timestamp = null,
+  parentActionId = null,
+  isCorrection = false,
+  assisted = false,
+  evaluationRef = null,
+}) {
+  if (!submissionId) throw new Error("[EvidenceBundleContract] submissionId is required for learner action");
+  if (!Number.isInteger(sequenceNo) || sequenceNo < 1) {
+    throw new Error("[EvidenceBundleContract] sequenceNo must be a positive integer");
+  }
+  return Object.freeze({
+    actionId: actionId || `act_${submissionId}_${sequenceNo}`,
+    submissionId,
+    sequenceNo,
+    actionType: String(actionType || "step_entry"),
+    content: String(content || ""),
+    timestamp: timestamp || new Date().toISOString(),
+    parentActionId: parentActionId || null,
+    isCorrection: Boolean(isCorrection),
+    assisted: Boolean(assisted),
+    evaluationRef: evaluationRef || null,
+  });
+}
+
+export function createAssistanceEvent({
+  assistanceId = null,
+  submissionId,
+  actionId = null,
+  skillId = null,
+  type = "hint",
+  level = 1,
+  contentRef = "",
+  timestamp = null,
+  requestedByLearner = true,
+}) {
+  if (!submissionId) throw new Error("[EvidenceBundleContract] submissionId is required for assistance event");
+  return Object.freeze({
+    assistanceId: assistanceId || `ast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    submissionId,
+    actionId: actionId || null,
+    skillId: skillId || null,
+    type: String(type || "hint"),
+    level: Number(level || 1),
+    contentRef: String(contentRef || ""),
+    timestamp: timestamp || new Date().toISOString(),
+    requestedByLearner: Boolean(requestedByLearner),
+  });
+}
+
 export function createEvidenceBundle({
   studentAnswer = "",
   working = "",
@@ -200,6 +259,10 @@ export function createEvidenceBundle({
   reasoningTrace = null,
   questionContract = null,
   stepAnalysis = null,
+  actions = [],
+  assistanceEvents = [],
+  corrections = [],
+  completeness = null,
 } = {}) {
   const numberedItems = Object.freeze(
     items.map((item, idx) =>
@@ -219,6 +282,14 @@ export function createEvidenceBundle({
   const crossSourceEvidence = Object.freeze(
     numberedItems.filter((i) => i.source === "reconciled" || (i.source !== "studentAnswer" && i.source !== "userWork"))
   );
+
+  const resolvedCompleteness =
+    completeness ||
+    (String(working || "").trim()
+      ? "complete"
+      : String(studentAnswer || "").trim()
+      ? "final_answer_only"
+      : "empty");
 
   const bundle = {
     studentAnswer: String(studentAnswer || ""),
@@ -242,6 +313,14 @@ export function createEvidenceBundle({
     reasoningTrace: reasoningTrace ? Object.freeze({ ...reasoningTrace }) : null,
     questionContract: questionContract || null,
     stepAnalysis,
+    actions: Object.freeze(Array.isArray(actions) ? actions.map((a) => Object.freeze({ ...a })) : []),
+    assistanceEvents: Object.freeze(
+      Array.isArray(assistanceEvents) ? assistanceEvents.map((e) => Object.freeze({ ...e })) : []
+    ),
+    corrections: Object.freeze(
+      Array.isArray(corrections) ? corrections.map((c) => Object.freeze({ ...c })) : []
+    ),
+    completeness: resolvedCompleteness,
   };
 
   return Object.freeze(bundle);

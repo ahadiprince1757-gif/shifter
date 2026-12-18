@@ -163,6 +163,99 @@ export default function TeacherFeedbackView({
   const showWhatYouDidRight = verifiedRights.length > 0 || (hasMultiLineWorking && breakStepIndex > 1);
 
   // ==========================================================================
+  // UNIVERSAL FEEDBACK INTELLIGENCE (DYNAMIC, CONDITIONAL RENDERER)
+  // ==========================================================================
+  const uf = diagnosis.response?.universalFeedback || diagnosis.universalFeedback || null;
+  if (uf && uf.response) {
+    const { assessment = {}, response: ufResp = {}, correctAnswer: ufCorrectAns } = uf;
+    const finalAns = ufCorrectAns || expectedAnswer;
+    const showSteps = Array.isArray(ufResp.workedExample) && ufResp.workedExample.length > 0;
+    const showFinalAnswer =
+      Boolean(finalAns) &&
+      !assessment.answerCorrect &&
+      !(showSteps && ufResp.workedExample.some((s) => String(s).includes(String(finalAns))));
+
+    return (
+      <div className="feedback-document-root" aria-label="Universal Feedback Document">
+        {/* 1. Short assessment statement */}
+        <div
+          className="type-h3"
+          style={{
+            color:
+              assessment.status === "CORRECT"
+                ? "var(--state-success, #16a34a)"
+                : assessment.status === "INVALID_REASONING"
+                ? "var(--state-warning, #d97706)"
+                : "var(--text-primary)",
+            marginBottom: "var(--space-2)",
+          }}
+        >
+          {ufResp.assessmentStatement}
+        </div>
+
+        {/* 2. Verified acknowledgement (only when earned) */}
+        {ufResp.acknowledgement && (
+          <p className="type-body" style={{ color: "var(--text-secondary)", marginBottom: "var(--space-2)" }}>
+            {ufResp.acknowledgement}
+          </p>
+        )}
+
+        {/* 3. Contextual explanation */}
+        {ufResp.explanation && (
+          <div className="type-body" style={{ color: "var(--text-primary)", marginBottom: "var(--space-3)" }}>
+            <Markdown>{ufResp.explanation}</Markdown>
+          </div>
+        )}
+
+        {/* 4. Multi-line student working trace when present */}
+        {hasMultiLineWorking && !assessment.answerCorrect && (
+          <div style={{ marginBottom: "var(--space-3)" }}>
+            <StepList>
+              {parsedStudentSteps.map((line, idx) => {
+                const stepNum = idx + 1;
+                const isError = stepNum === breakStepIndex;
+                return (
+                  <StepItem key={idx} number={stepNum} isCorrected={isError}>
+                    <code>{line}</code>
+                    {isError && (
+                      <span style={{ marginLeft: "8px", color: "var(--state-error, #dc2626)", fontSize: "12px", fontWeight: 600 }}>
+                        ← Error here
+                      </span>
+                    )}
+                  </StepItem>
+                );
+              })}
+            </StepList>
+          </div>
+        )}
+
+        {/* 5. Conditional correction or worked steps */}
+        {showSteps ? (
+          <CorrectMethod steps={ufResp.workedExample} title="How to solve it" />
+        ) : ufResp.correction ? (
+          <div className="type-body" style={{ color: "var(--text-primary)", marginBottom: "var(--space-2)" }}>
+            <strong>Correction: </strong>
+            <Markdown>{ufResp.correction}</Markdown>
+          </div>
+        ) : null}
+
+        {/* 6. Conditional reminder */}
+        {ufResp.reminder && (
+          <RememberRule ruleText={ufResp.reminder} title="Remember" />
+        )}
+
+        {/* 7. Conditional final answer */}
+        {showFinalAnswer && (
+          <div className="type-body" style={{ marginTop: "var(--space-2)", color: "var(--text-primary)" }}>
+            <strong>Answer: </strong>
+            <span>{finalAns}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ==========================================================================
   // PATH 1: CORRECT (Student Reasoning Confirmed)
   // ==========================================================================
   if (isActuallyCorrect) {

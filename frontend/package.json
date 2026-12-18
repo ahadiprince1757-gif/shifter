@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:node": "node src/tests/attemptRepository.test.js && node src/tests/circuitBreaker.test.js && node src/tests/domainContracts.test.js && node src/tests/domainDiagnosticEngine.test.js && node src/tests/submissionUseCase.test.js && node src/tests/universalLearningDiagnosis.test.js",
     "test:watch": "vitest"
   },
   "dependencies": {

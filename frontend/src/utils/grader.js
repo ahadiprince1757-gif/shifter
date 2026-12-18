@@ -54,6 +54,7 @@
 import {
   verifyQuestionAcrossSubjects,
 } from "./subjectVerifierRouter.js";
+import { evaluateWorkingSteps } from "../domain/evaluation/stepEvaluator.js";
 
 // ============================================================================
 // VERSION AND CONFIGURATION
@@ -1100,7 +1101,120 @@ function evaluateConceptCoverage(userAnswer, correctAnswer) {
 // SINGLE ANSWER EVALUATION
 // ============================================================================
 
-function checkSingleVariant(userAnswer, correctAnswer) {
+function gcd(a, b) {
+  let x = Math.abs(Math.trunc(a));
+  let y = Math.abs(Math.trunc(b));
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+function parseFractionParts(value) {
+  const match = safeString(value)
+    .trim()
+    .match(/^([+-]?\d+)\s*\/\s*([+-]?\d+)$/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  const den = Number(match[2]);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0) {
+    return null;
+  }
+  return { num, den };
+}
+
+function requiresSimplifiedFraction(question, correctAnswer) {
+  if (question?.requiredForm === "simplified_fraction") {
+    return true;
+  }
+  const qText = safeString(question?.q || question?.stem || "");
+  if (!/\b(simplif(y|ied)|lowest\s+terms|reduce)\b/i.test(qText)) {
+    return false;
+  }
+  const expectedParts = parseFractionParts(correctAnswer);
+  if (!expectedParts) return false;
+  return gcd(expectedParts.num, expectedParts.den) === 1;
+}
+
+function evaluateSimpleBinaryExpr(exprText) {
+  const match = safeString(exprText)
+    .trim()
+    .match(/^([+-]?\d+(?:\.\d+)?(?:\s*\/\s*[+-]?\d+)?)\s*([+\-*/×÷])\s*([+-]?\d+(?:\.\d+)?(?:\s*\/\s*[+-]?\d+)?)$/);
+  if (!match) return null;
+  const left = parseSimpleNumeric(match[1]);
+  const op = match[2];
+  const right = parseSimpleNumeric(match[3]);
+  if (left === null || right === null) return null;
+  if (op === "+") return left + right;
+  if (op === "-") return left - right;
+  if (op === "*" || op === "×") return left * right;
+  if (op === "/" || op === "÷") return right === 0 ? null : left / right;
+  return null;
+}
+
+function detectWorkingContradictions(userWork, userAnswer) {
+  const work = safeString(userWork).trim();
+  if (!work) {
+    return { contradictions: [], validStepCount: 0 };
+  }
+
+  const contradictions = [];
+  let validStepCount = 0;
+
+  // Check explicit arithmetic equalities such as "1/2 + 1/3 = 2/5" or "2 + 3 = 6"
+  const clauses = work.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
+  let lastRhsNumeric = null;
+
+  for (const clause of clauses) {
+    const eqParts = clause.split("=");
+    if (eqParts.length >= 2) {
+      for (let i = 0; i < eqParts.length - 1; i += 1) {
+        const lhs = eqParts[i].trim();
+        const rhs = eqParts[i + 1].trim();
+        const lhsVal = evaluateSimpleBinaryExpr(lhs);
+        const rhsVal = parseSimpleNumeric(rhs) ?? evaluateSimpleBinaryExpr(rhs);
+
+        if (lhsVal !== null && rhsVal !== null) {
+          if (!approximatelyEqual(lhsVal, rhsVal)) {
+            contradictions.push({
+              type: "invalid_arithmetic_step",
+              step: `${lhs} = ${rhs}`,
+              expectedValue: lhsVal,
+              actualValue: rhsVal,
+            });
+          } else {
+            validStepCount += 1;
+          }
+        }
+      }
+
+      const tailNumeric = parseSimpleNumeric(eqParts[eqParts.length - 1]);
+      if (tailNumeric !== null) {
+        lastRhsNumeric = tailNumeric;
+      }
+    }
+  }
+
+  // Check if the final concluded value in working contradicts the submitted final answer
+  const userNumeric = parseSimpleNumeric(userAnswer);
+  if (
+    lastRhsNumeric !== null &&
+    userNumeric !== null &&
+    !approximatelyEqual(lastRhsNumeric, userNumeric)
+  ) {
+    contradictions.push({
+      type: "working_answer_mismatch",
+      workingFinalValue: lastRhsNumeric,
+      submittedAnswerValue: userNumeric,
+    });
+  }
+
+  return { contradictions, validStepCount };
+}
+
+function checkSingleVariant(userAnswer, correctAnswer, question = null) {
   const user = normalize(userAnswer);
   const correct = normalize(correctAnswer);
 
@@ -1168,9 +1282,40 @@ function checkSingleVariant(userAnswer, correctAnswer) {
   const numericResult = evaluateNumericEquivalence(userAnswer, correctAnswer);
 
   if (numericResult) {
+    if (
+      numericResult.correct &&
+      requiresSimplifiedFraction(question, correctAnswer)
+    ) {
+      const userParts = parseFractionParts(userAnswer);
+      const isUnsimplified =
+        (userParts &&
+          Math.abs(userParts.den) !== 1 &&
+          gcd(userParts.num, userParts.den) > 1) ||
+        (!userParts && question?.requiredForm === "simplified_fraction");
+
+      if (isUnsimplified) {
+        return {
+          correct: false,
+          grade: "incorrect",
+          method: "unsimplified_fraction",
+          confidence: 0.99,
+          isFormCompliant: false,
+          acceptedAlternative: false,
+          shouldRecordMistake: true,
+          evidence: {
+            ...numericResult.evidence,
+            expected: correctAnswer,
+            student: userAnswer,
+            reason: "Fraction is numerically equivalent but not simplified.",
+          },
+        };
+      }
+    }
+
     return {
       ...numericResult,
       grade: numericResult.correct ? "correct" : "incorrect",
+      isFormCompliant: true,
       acceptedAlternative: false,
       shouldRecordMistake: !numericResult.correct,
     };
@@ -1432,7 +1577,7 @@ function detectMultiPartQuestion(question) {
  * The result is therefore evidence of alignment, not a verified reasoning
  * score. isWorkCorrect remains null unless a separate trusted validator exists.
  */
-function analyseReasoning(userWork, question, verifiedSteps) {
+function analyseReasoning(userWork, question, verifiedSteps, userAnswer = "") {
   const work = safeString(userWork).trim();
 
   if (!work) {
@@ -1444,9 +1589,37 @@ function analyseReasoning(userWork, question, verifiedSteps) {
       evidence: [],
       missingEvidence: [],
       contradictions: [],
-      validity: "not_evaluated",
+      parsedSteps: [],
+      firstInvalidStepIndex: -1,
+      validity: "insufficient_evidence",
     };
   }
+
+  const stepEval = evaluateWorkingSteps(work, question, userAnswer);
+  const { contradictions: legacyContradictions } = detectWorkingContradictions(
+    work,
+    userAnswer
+  );
+
+  const stepContradictions = stepEval.steps
+    .filter((s) => s.isValid === false)
+    .map((s) => ({
+      type: s.ruleViolated || "invalid_step",
+      stepIndex: s.index,
+      step: s.raw,
+      domain: s.domain,
+      explanation: s.explanation,
+    }));
+
+  const contradictions =
+    stepContradictions.length > 0 ? stepContradictions : legacyContradictions;
+
+  const validity =
+    stepEval.isWorkCorrect === false || contradictions.length > 0
+      ? "invalid"
+      : stepEval.isWorkCorrect === true
+      ? "valid"
+      : "not_evaluated";
 
   const steps = Array.isArray(verifiedSteps)
     ? verifiedSteps
@@ -1457,14 +1630,21 @@ function analyseReasoning(userWork, question, verifiedSteps) {
   if (steps.length === 0) {
     return {
       provided: true,
-      status: "not_verifiable",
-      confidence: 0.2,
-      score: null,
+      status: contradictions.length > 0 ? "invalid_reasoning" : "not_verifiable",
+      confidence: contradictions.length > 0 ? 0.9 : 0.2,
+      score: contradictions.length > 0 ? 0 : null,
       evidence: [],
       missingEvidence: [],
-      contradictions: [],
-      validity: "not_evaluated",
-      note: "No reference steps are available for comparison.",
+      contradictions,
+      parsedSteps: stepEval.steps,
+      firstInvalidStepIndex: stepEval.firstInvalidStepIndex,
+      domain: stepEval.domain,
+      ruleViolated: stepEval.ruleViolated,
+      validity,
+      note:
+        contradictions.length > 0
+          ? "Working contains an invalid mathematical step or contradicts the final answer."
+          : "No reference steps are available for comparison.",
     };
   }
 
@@ -1474,13 +1654,17 @@ function analyseReasoning(userWork, question, verifiedSteps) {
   if (expectedTokens.length === 0) {
     return {
       provided: true,
-      status: "not_verifiable",
-      confidence: 0.2,
-      score: null,
+      status: contradictions.length > 0 ? "invalid_reasoning" : "not_verifiable",
+      confidence: contradictions.length > 0 ? 0.9 : 0.2,
+      score: contradictions.length > 0 ? 0 : null,
       evidence: [],
       missingEvidence: [],
-      contradictions: [],
-      validity: "not_evaluated",
+      contradictions,
+      parsedSteps: stepEval.steps,
+      firstInvalidStepIndex: stepEval.firstInvalidStepIndex,
+      domain: stepEval.domain,
+      ruleViolated: stepEval.ruleViolated,
+      validity,
     };
   }
 
@@ -1495,23 +1679,31 @@ function analyseReasoning(userWork, question, verifiedSteps) {
 
   let status;
 
-  if (ratio >= 0.65) status = "supported_evidence";
+  if (contradictions.length > 0) status = "invalid_reasoning";
+  else if (ratio >= 0.65) status = "supported_evidence";
   else if (ratio >= 0.35) status = "partial_evidence";
   else status = "limited_evidence";
 
   return {
     provided: true,
     status,
-    confidence: Math.min(0.75, 0.35 + ratio * 0.5),
-    score: Math.round(ratio * 100),
+    confidence:
+      contradictions.length > 0 ? 0.9 : Math.min(0.75, 0.35 + ratio * 0.5),
+    score: contradictions.length > 0 ? 0 : Math.round(ratio * 100),
     evidence: matched,
     missingEvidence: expectedTokens.filter(
       (token) => !matched.includes(token)
     ),
-    contradictions: [],
-    validity: "not_evaluated",
+    contradictions,
+    parsedSteps: stepEval.steps,
+    firstInvalidStepIndex: stepEval.firstInvalidStepIndex,
+    domain: stepEval.domain,
+    ruleViolated: stepEval.ruleViolated,
+    validity,
     note:
-      "Textual alignment with reference steps is not proof that the student's reasoning is mathematically or logically valid.",
+      contradictions.length > 0
+        ? "Working contains an invalid mathematical step or contradicts the final answer."
+        : "Textual alignment with reference steps is not proof that the student's reasoning is mathematically or logically valid.",
   };
 }
 
@@ -1881,7 +2073,7 @@ export function evaluateAnswer(
   } else if (Array.isArray(rawAnswer)) {
     // Array represents alternative accepted answers.
     const results = rawAnswer.map((variant) =>
-      checkSingleVariant(userAnswer, variant)
+      checkSingleVariant(userAnswer, variant, enrichedQuestion)
     );
 
     const successful = results.find((result) => result.correct);
@@ -1895,14 +2087,17 @@ export function evaluateAnswer(
         : isBlank(userAnswer)
         ? "blank"
         : "incorrect",
-      method: successful?.method || "none",
-      confidence: successful?.confidence ?? 0,
+      method: successful?.method || results[0]?.method || "none",
+      confidence: successful?.confidence ?? results[0]?.confidence ?? 0,
+      isFormCompliant: successful
+        ? true
+        : results.every((r) => r.isFormCompliant !== false),
       acceptedAlternative: Boolean(successful),
       shouldRecordMistake: !isAnswerCorrect && !isBlank(userAnswer),
       variants: results,
     };
   } else {
-    answerEvaluation = checkSingleVariant(userAnswer, rawAnswer);
+    answerEvaluation = checkSingleVariant(userAnswer, rawAnswer, enrichedQuestion);
     isAnswerCorrect = Boolean(answerEvaluation.correct);
   }
 
@@ -1913,12 +2108,16 @@ export function evaluateAnswer(
   const reasoning = analyseReasoning(
     userWork,
     question,
-    verifiedSteps
+    verifiedSteps,
+    userAnswer
   );
 
-  // Textual overlap cannot prove mathematical validity.
-  // A separate validated step checker is required before this can be true.
-  const isWorkCorrect = null;
+  const isWorkCorrect =
+    reasoning.validity === "invalid"
+      ? false
+      : reasoning.validity === "valid"
+      ? true
+      : null;
 
   // --------------------------------------------------------------------------
   // DIAGNOSTIC ANALYSIS
@@ -1954,6 +2153,8 @@ export function evaluateAnswer(
     status = "ungradable";
   } else if (partialInfo || grade === "partial") {
     status = "partially_correct";
+  } else if (isAnswerCorrect && reasoning.validity === "invalid") {
+    status = "correct_answer_invalid_reasoning";
   } else if (
     isAnswerCorrect &&
     reasoning.status === "supported_evidence"
@@ -1970,13 +2171,36 @@ export function evaluateAnswer(
     status = "incorrect";
   }
 
+  const isFormCompliant =
+    answerEvaluation?.isFormCompliant !== false &&
+    answerEvaluation?.method !== "unit_mismatch";
+
+  const evaluationState =
+    grade === "ungradable"
+      ? "INCONCLUSIVE"
+      : grade === "blank"
+      ? "INCOMPLETE"
+      : partialInfo || grade === "partial"
+      ? "PARTIALLY_CORRECT"
+      : reasoning.validity === "invalid"
+      ? "INVALID_REASONING"
+      : isAnswerCorrect
+      ? "CORRECT"
+      : "INCORRECT";
+
   // --------------------------------------------------------------------------
   // WORKING NOTE
   // --------------------------------------------------------------------------
 
   let workingNote = null;
 
-  if (status === "correct_answer_reasoning_unverified") {
+  if (status === "correct_answer_invalid_reasoning") {
+    workingNote =
+      "Your final answer matches, but your working contains an invalid step or contradicts your final answer.";
+  } else if (answerEvaluation?.method === "unsimplified_fraction") {
+    workingNote =
+      "Your fraction is numerically equivalent, but the question requires it in simplest form.";
+  } else if (status === "correct_answer_reasoning_unverified") {
     workingNote =
       "Your final answer is correct. The working has not been independently verified, so we cannot yet confirm that every step is valid.";
   } else if (
@@ -2032,10 +2256,14 @@ export function evaluateAnswer(
     answerConfidence: answerEvaluation?.confidence ?? 0,
 
     // This means textual alignment only.
-    reasoningSupported: reasoning.status === "supported_evidence",
+    reasoningSupported:
+      reasoning.status === "supported_evidence" &&
+      reasoning.validity !== "invalid",
     reasoningStatus: reasoning.status,
     reasoningConfidence: reasoning.confidence,
-    reasoningValidity: "not_evaluated",
+    reasoningValidity: reasoning.validity,
+    isFormCompliant,
+    evaluationState,
 
     understandingScore: analysis?.understanding?.score ?? null,
     understandingLevel: analysis?.understanding?.level ?? "unknown",
@@ -2078,6 +2306,8 @@ export function evaluateAnswer(
     Boolean(
       hasMasteryEvidence &&
       isAnswerCorrect &&
+      isFormCompliant &&
+      reasoning.validity !== "invalid" &&
       grade === "correct"
     );
 
@@ -2126,6 +2356,9 @@ export function evaluateAnswer(
 
     grade,
     status,
+    evaluationState,
+    isFormCompliant,
+    firstInvalidStepIndex: reasoning.firstInvalidStepIndex ?? -1,
 
     partialCredit:
       grade === "partial" ||
@@ -2212,7 +2445,9 @@ export function evaluateAnswer(
 
       reasoningEvidence: reasoning.status,
 
-      reasoningValidity: "not_evaluated",
+      reasoningValidity: reasoning.validity,
+      evaluationState,
+      isFormCompliant,
 
       diagnosisAvailable: Boolean(analysis?.diagnosis),
 

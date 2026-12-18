@@ -25,6 +25,11 @@ import { getTransferQuestion } from "../utils/transferQuestion";
 import { recordLearningEvent, LEARNING_EVENTS } from "../utils/analytics";
 import { submitAnswerUseCase } from "../application/use-cases/SubmitAnswer.js";
 import { verifyRepairUseCase } from "../application/use-cases/VerifyRepair.js";
+import {
+  UniversalSessionOrchestrator,
+  UNIVERSAL_SESSION_STAGES,
+} from "../domain/session/UniversalSessionOrchestrator.js";
+import { extractCurriculumContextFromQuestion } from "../domain/contracts/CurriculumContext.js";
 
 export const SESSION_PHASES = {
   NOTES: 0,
@@ -71,6 +76,27 @@ export function useSessionLoop({
 
   const usedIndicesRef = useRef(new Set());
   const questionStartTimeRef = useRef(Date.now());
+  const orchestratorRef = useRef(null);
+  if (!orchestratorRef.current) {
+    orchestratorRef.current = new UniversalSessionOrchestrator({
+      userId,
+      curriculumContext: {
+        subjectId: subject?.id || (typeof subject === "string" ? subject : null),
+        chapterId: chapter?.id || (typeof chapter === "string" ? chapter : null),
+        topicId: topic || null,
+      },
+    });
+  }
+  const [sessionStage, setSessionStage] = useState(orchestratorRef.current.stage);
+
+  const syncStage = useCallback((nextStage, payload = {}) => {
+    const orch = orchestratorRef.current;
+    if (!orch) return;
+    if (orch.canTransition(nextStage)) {
+      orch.transition(nextStage, payload);
+      setSessionStage(orch.stage);
+    }
+  }, []);
 
   // Track question start timestamp whenever question index or active question changes
   useEffect(() => {
@@ -112,12 +138,13 @@ export function useSessionLoop({
 
   // ── 1. startTest ───────────────────────────────────────────────────────────
   const startTest = useCallback(() => {
+    syncStage(UNIVERSAL_SESSION_STAGES.ASSESSMENT);
     setPhase(SESSION_PHASES.QUIZ);
     setQIdx(0);
     setAnswer("");
     setWork("");
     setFeedback(null);
-  }, []);
+  }, [syncStage]);
 
   // ── 2. diagnoseFailure ─────────────────────────────────────────────────────
   const diagnoseFailure = useCallback(
@@ -182,6 +209,8 @@ export function useSessionLoop({
 
     try {
       const { probe } = selectRepairIntervention(plan, questions);
+      syncStage(UNIVERSAL_SESSION_STAGES.PREREQUISITE_CHECK);
+      syncStage(UNIVERSAL_SESSION_STAGES.REPAIR, { evidence: { plan } });
       setCurrentRepairPlan(plan);
       setActiveQuestion(probe);
       setIsRepairing(true);
@@ -281,6 +310,15 @@ export function useSessionLoop({
 
     setTimeout(async () => {
       try {
+        const qCtx = extractCurriculumContextFromQuestion(q, {
+          subjectId: subject?.id || (typeof subject === "string" ? subject : null) || chapter?.subjectId || "general",
+          chapterId: chapter?.id || (typeof chapter === "string" ? chapter : null) || "general",
+          topicId: topic,
+        });
+        syncStage(
+          isRepairing ? UNIVERSAL_SESSION_STAGES.INDEPENDENT_RETEST : UNIVERSAL_SESSION_STAGES.EVALUATION,
+          { curriculumContext: qCtx }
+        );
         const timeSpentSeconds = Math.max(1, Math.round((Date.now() - (questionStartTimeRef.current || Date.now())) / 1000));
         const resolvedQuestionId =
           q?.id ||
@@ -441,8 +479,9 @@ export function useSessionLoop({
     const tq = getTransferQuestion(questions, usedIndicesRef.current, topic, questions[0]);
     setTransferQuestion(tq);
 
+    syncStage(UNIVERSAL_SESSION_STAGES.COMPLETION);
     setPhase(SESSION_PHASES.MASTERY);
-  }, [questions, failedQuestions, topic, scheduleReview]);
+  }, [questions, failedQuestions, topic, scheduleReview, syncStage]);
 
   // ── 10. nextQuestion ───────────────────────────────────────────────────────
   const nextQuestion = useCallback(() => {
@@ -455,6 +494,7 @@ export function useSessionLoop({
     const isLast = qIdx >= questions.length - 1;
 
     if (!isLast) {
+      syncStage(UNIVERSAL_SESSION_STAGES.ASSESSMENT);
       setQIdx((prev) => prev + 1);
       setAnswer("");
       setWork("");
@@ -479,6 +519,8 @@ export function useSessionLoop({
   return {
     phase,
     setPhase,
+    sessionStage,
+    sessionOrchestrator: orchestratorRef.current,
 
     // Orchestrator Actions
     startTest,

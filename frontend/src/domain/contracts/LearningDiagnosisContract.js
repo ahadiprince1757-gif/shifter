@@ -37,10 +37,17 @@ export const DIAGNOSIS_CATEGORIES = Object.freeze({
 });
 
 export function createLearningDiagnosis({
+  diagnosisId = null,
   state = LEARNING_DIAGNOSIS_STATES.INCONCLUSIVE,
   subject = "general",
   topic = "general",
+  subtopicId = null,
   skill = { id: "general", name: "Core Concept" },
+  diagnosedSkillId = null,
+  diagnosedSubskillId = null,
+  violatedRequirement = null,
+  evidenceSufficiency = null,
+  diagnosisStatus = null,
   evidence = { studentAnswer: "", working: "", items: [], verified: [], divergent: [], missing: [] },
   diagnosis = {
     category: DIAGNOSIS_CATEGORIES.INSUFFICIENT_EVIDENCE,
@@ -100,9 +107,24 @@ export function createLearningDiagnosis({
   const whyYourThinkingBroke = String(response?.whyYourThinkingBroke || "");
 
   return {
+    diagnosisId: diagnosisId || `diag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     state: normalizedState,
+    diagnosisStatus:
+      diagnosisStatus ||
+      (normalizedState === LEARNING_DIAGNOSIS_STATES.CORRECT
+        ? "no_error"
+        : normalizedState === LEARNING_DIAGNOSIS_STATES.DIAGNOSED
+        ? (diagnosedSkillId ? "confirmed" : "unresolved_skill")
+        : "insufficient_evidence"),
     subject: String(subject || "general"),
     topic: String(topic || "general"),
+    subtopicId: subtopicId || null,
+    diagnosedSkillId: diagnosedSkillId || null,
+    diagnosedSubskillId: diagnosedSubskillId || null,
+    violatedRequirement: violatedRequirement || null,
+    evidenceSufficiency:
+      evidenceSufficiency ||
+      (normalizedState === LEARNING_DIAGNOSIS_STATES.INCONCLUSIVE ? "insufficient" : "sufficient"),
     skill: {
       id: skill?.id || "general",
       name: skill?.name || "Core Concept",

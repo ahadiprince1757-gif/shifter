@@ -24,6 +24,22 @@ export const spacedRepo = {
       const quality = convertToQualityRating(isCorrect, confidence);
       const nextData = calculateNextReview(quality, existing);
       const isAuthenticated = Boolean(uid && uid !== "anonymous");
+      const prevMastery = Number.isFinite(Number(existing?.mastery_score))
+        ? Number(existing.mastery_score)
+        : 0.35;
+      const computedMastery = isCorrect
+        ? Math.min(1, Number((prevMastery + (quality >= 4 ? 0.25 : 0.15)).toFixed(3)))
+        : Math.max(0, Number((prevMastery - 0.2).toFixed(3)));
+      const masteryScore = Number.isFinite(Number(meta.masteryScore))
+        ? Math.max(0, Math.min(1, Number(meta.masteryScore)))
+        : computedMastery;
+      const learningState =
+        meta.learningState ||
+        (meta.hasConfirmedMisconception
+          ? "misconception"
+          : isCorrect && nextData.repetitions >= 2 && masteryScore >= 0.75
+            ? "mastered"
+            : "learning");
 
       // Atomic IndexedDB transaction: spaced_reviews domain write + sync_outbox record
       const persistAtomically = async () => {
@@ -34,6 +50,8 @@ export const spacedRepo = {
           subject_id: sid || null,
           chapter_key: cid || null,
           ...nextData,
+          learning_state: learningState,
+          mastery_score: masteryScore,
           client_updated_at: nowIso,
           updated_at: nowIso,
         });
@@ -131,6 +149,26 @@ export const spacedRepo = {
       return allUserReviews.filter((r) => r.next_review_at <= now);
     } catch (err) {
       console.error("Failed to get due reviews:", err);
+      return [];
+    }
+  },
+
+  /**
+   * Get all spaced review records for a specific user (offline-first).
+   */
+  async getAllReviews(userId = null, options = {}) {
+    try {
+      const uid = userId || getActiveUserId();
+      if (!uid) return [];
+      const targetDb = options._db || db;
+      if (!targetDb?.spaced_reviews) return [];
+      return await targetDb.spaced_reviews
+        .where("user_id")
+        .equals(uid)
+        .toArray()
+        .catch(() => []);
+    } catch (err) {
+      console.error("Failed to get all reviews:", err);
       return [];
     }
   },

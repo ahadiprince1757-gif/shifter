@@ -35,6 +35,7 @@ const markdownComponents = {
  * 5. ONE CLEAR FOCUS & ONE PRIMARY ACTION.
  */
 function QuizPhase({
+  subject,
   topic,
   qIdx,
   curQ,
@@ -160,6 +161,9 @@ function QuizPhase({
 
   // ── Interactive Question Screen (One Continuous Surface) ──
   const isMCQ = curQ?.type === "mcq" && Array.isArray(curQ?.options) && curQ.options.length > 0;
+  const isEnglishQuestion =
+    subject?.id?.toLowerCase() === "english" ||
+    curQ?.subject?.toLowerCase() === "english";
   const progressLabel = retryState === "retry"
     ? "PRACTICE VARIANT"
     : `QUESTION ${qIdx + 1} OF ${totalQs || 1}`;
@@ -190,41 +194,80 @@ function QuizPhase({
         {/* 02 · Student Input (MCQ Options or Step-by-Step Working & Final Answer) */}
         {isMCQ ? (
           <ContentSection title="SELECT YOUR ANSWER" style={{ marginTop: "var(--space-5)" }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              {curQ.options.map((opt, i) => (
-                <label
-                  key={i}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "12px",
-                    padding: "10px 14px",
-                    border: answer === opt ? "1px solid var(--text-primary)" : "1px solid var(--border-subtle, #e5e5e5)",
-                    borderRadius: "var(--radius-control, 8px)",
-                    cursor: grading ? "default" : "pointer",
-                    background: answer === opt ? "var(--surface-subtle, #f7f7f7)" : "var(--surface)",
-                    transition: "border-color 0.15s ease",
-                  }}
-                  onClick={() => !grading && setAnswer(opt)}
-                >
-                  <input
-                    type="radio"
-                    name="mcq"
-                    value={opt}
-                    checked={answer === opt}
-                    onChange={() => !grading && setAnswer(opt)}
-                    disabled={grading}
-                    style={{ margin: 0 }}
-                  />
-                  <span style={{ fontWeight: 600, color: "var(--text-muted)", fontSize: "13px" }}>
-                    {String.fromCharCode(65 + i)}
-                  </span>
-                  <span className="type-body" style={{ color: "var(--text-primary)" }}>
-                    {opt}
-                  </span>
-                </label>
-              ))}
-            </div>
+            {isEnglishQuestion ? (
+              <ul
+                role="radiogroup"
+                aria-label="Select your answer"
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "var(--space-2)",
+                  listStyle: "none",
+                  margin: 0,
+                  padding: 0,
+                }}
+              >
+                {curQ.options.map((opt, i) => (
+                  <li key={i}>
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: "10px",
+                        cursor: grading ? "default" : "pointer",
+                      }}
+                    >
+                      <input
+                        type="radio"
+                        name="mcq"
+                        value={opt}
+                        checked={answer === opt}
+                        onChange={() => !grading && setAnswer(opt)}
+                        disabled={grading}
+                        style={{ margin: "4px 0 0" }}
+                      />
+                      <span className="type-body">{opt}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                {curQ.options.map((opt, i) => (
+                  <label
+                    key={i}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "12px",
+                      padding: "10px 14px",
+                      border: answer === opt ? "1px solid var(--text-primary)" : "1px solid var(--border-subtle, #e5e5e5)",
+                      borderRadius: "var(--radius-control, 8px)",
+                      cursor: grading ? "default" : "pointer",
+                      background: answer === opt ? "var(--surface-subtle, #f7f7f7)" : "var(--surface)",
+                      transition: "border-color 0.15s ease",
+                    }}
+                    onClick={() => !grading && setAnswer(opt)}
+                  >
+                    <input
+                      type="radio"
+                      name="mcq"
+                      value={opt}
+                      checked={answer === opt}
+                      onChange={() => !grading && setAnswer(opt)}
+                      disabled={grading}
+                      style={{ margin: 0 }}
+                    />
+                    <span style={{ fontWeight: 600, color: "var(--text-muted)", fontSize: "13px" }}>
+                      {String.fromCharCode(65 + i)}
+                    </span>
+                    <span className="type-body" style={{ color: "var(--text-primary)" }}>
+                      {opt}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
           </ContentSection>
         ) : (
           <QuizInputFields

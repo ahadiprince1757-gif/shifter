@@ -32,25 +32,36 @@ export class AttemptRepository {
    * @returns {Promise<Object>} The persisted attempt record
    */
   async saveAttemptLocally(submission) {
-    validateSubmissionEntity(submission);
+    const versionStamp = createVersionStamp(submission || {});
+    const normalizedSubmission =
+      submission && typeof submission === "object"
+        ? {
+            ...submission,
+            authority_status:
+              submission.authority_status ??
+              submission.authorityStatus ??
+              AUTHORITY_STATUS.PROVISIONAL_CLIENT,
+            ...versionStamp,
+          }
+        : submission;
+    validateSubmissionEntity(normalizedSubmission);
 
     const now = new Date().toISOString();
-    const versionStamp = createVersionStamp(submission);
     const record = {
-      submission_id: submission.submissionId,
-      user_id: submission.userId || "anonymous",
-      question_id: submission.questionId,
-      topic_id: submission.topicId || null,
-      subject_id: submission.subjectId || null,
-      chapter_id: submission.chapterId || null,
-      answer: String(submission.answer || ""),
-      work: String(submission.work || ""),
-      processing_status: submission.processingStatus || PROCESSING_STATUS.CAPTURED,
-      evaluation_status: submission.evaluationStatus || EVALUATION_STATUS.PENDING,
-      diagnosis_status: submission.diagnosisStatus || DIAGNOSIS_OUTCOME_STATUS.PENDING,
-      authority_status: submission.authority_status || AUTHORITY_STATUS.PROVISIONAL_CLIENT,
+      submission_id: normalizedSubmission.submissionId,
+      user_id: normalizedSubmission.userId || "anonymous",
+      question_id: normalizedSubmission.questionId,
+      topic_id: normalizedSubmission.topicId || null,
+      subject_id: normalizedSubmission.subjectId || null,
+      chapter_id: normalizedSubmission.chapterId || null,
+      answer: String(normalizedSubmission.answer || ""),
+      work: String(normalizedSubmission.work || ""),
+      processing_status: normalizedSubmission.processingStatus || PROCESSING_STATUS.CAPTURED,
+      evaluation_status: normalizedSubmission.evaluationStatus || EVALUATION_STATUS.PENDING,
+      diagnosis_status: normalizedSubmission.diagnosisStatus || DIAGNOSIS_OUTCOME_STATUS.PENDING,
+      authority_status: normalizedSubmission.authority_status,
       ...versionStamp,
-      created_at: submission.clientTimestamp || now,
+      created_at: normalizedSubmission.clientTimestamp || now,
       updated_at: now,
     };
 
@@ -116,6 +127,10 @@ export class AttemptRepository {
       grade: evaluation?.grade || (isCorrect ? "correct" : "incorrect"),
       score: attemptScore,
       client_score: attemptScore,
+      evaluator_id: metadata.evaluatorId || evaluation?.evaluatorId || null,
+      evaluator_version: metadata.evaluatorVersion || evaluation?.evaluatorVersion || null,
+      evaluation_mode: metadata.evaluationMode || evaluation?.evaluationMode || "retrospective",
+      evaluated_at: metadata.evaluatedAt || evaluation?.evaluatedAt || now,
       diagnosis_data: diagnosis || null,
       updated_at: now,
     };
@@ -183,6 +198,15 @@ export class AttemptRepository {
         diagnosis_status: diagnosisStatus,
         diagnosis: diagnosis || null,
         is_repair_attempt: Boolean(metadata.isRepairing),
+        evaluator_id: metadata.evaluatorId || evaluation?.evaluatorId || null,
+        evaluator_version: metadata.evaluatorVersion || evaluation?.evaluatorVersion || null,
+        evaluation_mode: metadata.evaluationMode || evaluation?.evaluationMode || "retrospective",
+        requirements_evaluated: Array.isArray(metadata.requirementsEvaluated) ? metadata.requirementsEvaluated : [],
+        requirements_satisfied: Array.isArray(metadata.requirementsSatisfied) ? metadata.requirementsSatisfied : [],
+        requirements_violated: Array.isArray(metadata.requirementsViolated) ? metadata.requirementsViolated : [],
+        evaluated_at: metadata.evaluatedAt || evaluation?.evaluatedAt || now,
+        evidence_actions: Array.isArray(metadata.evidenceActions) ? metadata.evidenceActions : [],
+        assistance_events: Array.isArray(metadata.assistanceEvents) ? metadata.assistanceEvents : [],
         client_timestamp: now,
       },
       status: "PENDING",
@@ -245,6 +269,191 @@ export class AttemptRepository {
         processing_error: String(error?.message || error || "Unknown error"),
         updated_at: new Date().toISOString(),
       });
+  }
+
+  /**
+   * Persists ordered learner actions, corrections, and assistance events into `local_attempt_evidence`
+   * inside a single atomic transaction. Enforces unique `sequence_no` per `submission_id` for actions/corrections
+   * while keeping assistance events on an independent sequence (sequence_no = null).
+   */
+  async recordEvidenceRecords(
+    submissionId,
+    {
+      actions = [],
+      corrections = [],
+      assistanceEvents = [],
+      userId = "anonymous",
+      skillId = null,
+      diagnosticStatus = null,
+      evaluatorId = null,
+      evaluatorVersion = null,
+      requirementsEvaluated = [],
+      requirementsSatisfied = [],
+      requirementsViolated = [],
+      evaluatedAt = null,
+      schemaVersion = "1.0.0",
+    } = {}
+  ) {
+    if (!submissionId) {
+      throw new Error("[AttemptRepository] submissionId is required for evidence recording");
+    }
+    if (!this.db?.local_attempt_evidence) return [];
+
+    const now = new Date().toISOString();
+    const tables = [this.db.local_attempt_evidence];
+    if (this.db.local_attempts) tables.push(this.db.local_attempts);
+
+    const run = async () => {
+      const attemptRow = this.db.local_attempts
+        ? await this.db.local_attempts.where("submission_id").equals(submissionId).first()
+        : null;
+      const attemptId = attemptRow?.id ?? null;
+
+      const existingRows = this.db.local_attempt_evidence.where
+        ? await this.db.local_attempt_evidence.where("submission_id").equals(submissionId).toArray()
+        : [];
+
+      const existingActionIds = new Set(existingRows.map((r) => r.action_id).filter(Boolean));
+      const existingAssistanceIds = new Set(existingRows.map((r) => r.assistance_id).filter(Boolean));
+      const usedSequences = new Set(
+        existingRows
+          .filter((r) => r.record_kind !== "assistance" && Number.isInteger(r.sequence_no))
+          .map((r) => r.sequence_no)
+      );
+      let nextSeq = usedSequences.size > 0 ? Math.max(...usedSequences) + 1 : 1;
+
+      const inserted = [];
+
+      for (const act of [...actions, ...corrections]) {
+        const isCorrection = Boolean(act.isCorrection || act.record_kind === "correction");
+        const actionId = act.actionId || act.action_id || act.correctionActionId || `act_${submissionId}_${nextSeq}`;
+        if (existingActionIds.has(actionId)) continue;
+
+        let seq = Number.isInteger(act.sequenceNo ?? act.sequence_no)
+          ? (act.sequenceNo ?? act.sequence_no)
+          : nextSeq;
+        if (usedSequences.has(seq)) {
+          seq = nextSeq;
+        }
+        usedSequences.add(seq);
+        existingActionIds.add(actionId);
+        nextSeq = Math.max(nextSeq, seq + 1);
+
+        const row = {
+          record_kind: isCorrection ? "correction" : "action",
+          attempt_id: attemptId,
+          submission_id: submissionId,
+          user_id: userId || attemptRow?.user_id || "anonymous",
+          skill_id: act.skillId || skillId || null,
+          diagnostic_status: act.diagnosticStatus || diagnosticStatus || null,
+          action_id: actionId,
+          assistance_id: null,
+          sequence_no: seq,
+          parent_action_id: act.parentActionId || act.parent_action_id || act.originalActionId || null,
+          action_type: act.actionType || act.action_type || (isCorrection ? "correction" : "step_entry"),
+          content: String(act.content ?? act.correctedContent ?? ""),
+          is_correction: isCorrection,
+          assisted: Boolean(act.assisted),
+          evaluation_ref: act.evaluationRef || act.evaluation_ref || null,
+          evaluation_status: act.evaluationStatus || act.evaluation_status || null,
+          evaluator_id: act.evaluatorId || evaluatorId || null,
+          evaluator_version: act.evaluatorVersion || evaluatorVersion || null,
+          requirements_evaluated: Array.isArray(requirementsEvaluated) ? requirementsEvaluated : [],
+          requirements_satisfied: Array.isArray(requirementsSatisfied) ? requirementsSatisfied : [],
+          requirements_violated: Array.isArray(requirementsViolated) ? requirementsViolated : [],
+          evaluated_at: evaluatedAt || act.timestamp || now,
+          assistance_history: Array.isArray(act.assistanceHistory) ? act.assistanceHistory : [],
+          schema_version: schemaVersion,
+          created_at: act.timestamp || now,
+        };
+        const id = await this.db.local_attempt_evidence.put(row);
+        inserted.push({ ...row, id });
+      }
+
+      for (const ast of assistanceEvents) {
+        const assistanceId =
+          ast.assistanceId || ast.assistance_id || `ast_${submissionId}_${Date.now().toString(36)}`;
+        if (existingAssistanceIds.has(assistanceId)) continue;
+        existingAssistanceIds.add(assistanceId);
+
+        const row = {
+          record_kind: "assistance",
+          attempt_id: attemptId,
+          submission_id: submissionId,
+          user_id: userId || attemptRow?.user_id || "anonymous",
+          skill_id: ast.skillId || skillId || null,
+          diagnostic_status: diagnosticStatus || null,
+          action_id: ast.actionId || ast.action_id || null,
+          assistance_id: assistanceId,
+          sequence_no: null, // Assistance events never consume learner action sequence numbers
+          parent_action_id: null,
+          assistance_type: ast.type || ast.assistance_type || "hint",
+          assistance_level: Number(ast.level ?? ast.assistance_level ?? 1),
+          content_ref: String(ast.contentRef || ast.content_ref || ""),
+          requested_by_learner: ast.requestedByLearner !== false,
+          schema_version: schemaVersion,
+          created_at: ast.timestamp || now,
+        };
+        const id = await this.db.local_attempt_evidence.put(row);
+        inserted.push({ ...row, id });
+      }
+
+      return inserted;
+    };
+
+    if (typeof this.db.transaction === "function") {
+      return await this.db.transaction("rw", tables, run);
+    }
+    return await run();
+  }
+
+  /**
+   * Records a learner correction as a new action referencing the original action (never overwrites original).
+   */
+  async recordCorrection(submissionId, correction) {
+    return await this.recordEvidenceRecords(submissionId, {
+      corrections: [{ ...correction, isCorrection: true }],
+      userId: correction?.userId,
+      skillId: correction?.skillId,
+      diagnosticStatus: correction?.diagnosticStatus,
+    });
+  }
+
+  /**
+   * Records an assistance event without consuming an action sequence number.
+   */
+  async recordAssistanceEvent(submissionId, assistanceEvent) {
+    return await this.recordEvidenceRecords(submissionId, {
+      assistanceEvents: [assistanceEvent],
+      userId: assistanceEvent?.userId,
+      skillId: assistanceEvent?.skillId,
+    });
+  }
+
+  /**
+   * Retrieves ordered actions, corrections, and assistance events for a submission.
+   */
+  async getEvidenceHistory(submissionId) {
+    if (!submissionId || !this.db?.local_attempt_evidence) {
+      return { actions: [], corrections: [], assistanceEvents: [] };
+    }
+    const rows = await this.db.local_attempt_evidence
+      .where("submission_id")
+      .equals(submissionId)
+      .toArray();
+
+    const ordered = [...rows].sort((a, b) => {
+      if (a.sequence_no !== null && b.sequence_no !== null) {
+        return a.sequence_no - b.sequence_no;
+      }
+      return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+    });
+
+    return {
+      actions: ordered.filter((r) => r.record_kind === "action"),
+      corrections: ordered.filter((r) => r.record_kind === "correction"),
+      assistanceEvents: ordered.filter((r) => r.record_kind === "assistance"),
+    };
   }
 }
 

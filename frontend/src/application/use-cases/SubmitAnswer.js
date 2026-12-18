@@ -15,10 +15,14 @@
 
 import { createSubmissionEntity, PROCESSING_STATUS } from "../../domain/contracts/SubmissionEntity.js";
 import { createEvaluationResult } from "../../domain/contracts/EvaluationResultContract.js";
+import {
+  createLearnerAction,
+  createAssistanceEvent,
+} from "../../domain/contracts/EvidenceBundleContract.js";
 import { attemptRepo } from "../../infrastructure/repositories/AttemptRepository.js";
 import { mistakeRepo } from "../../infrastructure/repositories/MistakeRepository.js";
 import { diagnosticEngine } from "../../domain/diagnostics/index.js";
-import { evaluateAnswer } from "../../utils/grader.js";
+import { universalEvaluationCoordinator } from "../../domain/evaluation/index.js";
 import { createRepairPlan as buildRepairPlan } from "../../utils/repairInterventionSelector.js";
 
 export class SubmitAnswerUseCase {
@@ -57,6 +61,10 @@ export class SubmitAnswerUseCase {
     timeSpentSeconds = 1,
     confidence = null,
     isRepairing = false,
+    isCorrection = false,
+    parentActionId = null,
+    assistanceEvents = [],
+    sessionId = null,
   }) {
     if (!question) {
       throw new Error("[SubmitAnswerUseCase] question is required");
@@ -72,8 +80,12 @@ export class SubmitAnswerUseCase {
       topicId,
       subjectId,
       chapterId,
+      skillId: question?.skillId || question?.skill_id || null,
+      subskillId: question?.subskillId || question?.subskill_id || null,
+      sessionId,
       answer,
       work,
+      question,
     });
 
     // ── STEP 2: PERSIST BEFORE EVALUATION (LOCAL-FIRST ZERO DATA LOSS) ──
@@ -83,33 +95,32 @@ export class SubmitAnswerUseCase {
       console.warn("[SubmitAnswerUseCase] Pre-evaluation persistence warning:", persistErr);
     }
 
-    // ── STEP 3: EVALUATE ANSWER ──
-    let rawRes;
+    // ── STEP 3: EVALUATE ANSWER (SINGLE AUTHORITATIVE COORDINATOR) ──
+    let coordinatedEval = null;
     try {
-      rawRes = evaluateAnswer(answer, question, work);
+      coordinatedEval = universalEvaluationCoordinator.evaluate({
+        submission,
+        question: {
+          ...question,
+          subject: question?.subject || subjectId || "general",
+        },
+      });
     } catch (evalErr) {
       console.error("[SubmitAnswerUseCase] Evaluator crashed:", evalErr);
       await this.attemptRepo.markAttemptFailed(submission.submissionId, evalErr).catch(() => {});
       throw evalErr;
     }
 
-    const isPartial = rawRes?.grade === "partial" || rawRes?.partialCredit === true;
-    const isCorrect = Boolean(rawRes?.isCorrect);
+    const isPartial = coordinatedEval?.grade === "partial";
+    const isCorrect = Boolean(coordinatedEval?.isCorrect);
 
     const evaluation = createEvaluationResult({
+      ...coordinatedEval,
       isCorrect,
-      grade: rawRes?.grade,
       studentAnswer: answer,
       userWork: work,
-      correctAnswer: rawRes?.correctAnswer,
-      solution: rawRes?.solution,
-      steps: rawRes?.steps || question?.steps || [],
-      partialInfo: rawRes?.partialInfo,
-      confidence: rawRes?.confidence ?? 1.0,
-      analysis: rawRes?.analysis || null,
-      matchedConcepts: rawRes?.matchedConcepts || [],
-      missingConcepts: rawRes?.missingConcepts || [],
       questionWhy: question?.why || null,
+      submissionId: submission.submissionId,
     });
 
     // Ensure question is attached to submission
@@ -130,7 +141,7 @@ export class SubmitAnswerUseCase {
         repairPlan = buildRepairPlan({
           question,
           feedback: {
-            ...rawRes,
+            ...evaluation,
             submissionId: submission.submissionId,
             teacherDiagnosis: diagnosis,
             diagnosis,
@@ -145,7 +156,60 @@ export class SubmitAnswerUseCase {
       }
     }
 
-    // ── STEP 6: ATOMIC COMMIT (ATTEMPT + MISTAKE + OUTBOX) ──
+    // ── STEP 4B: CAPTURE ORDERED LEARNER ACTIONS & ASSISTANCE EVENTS ──
+    const normalizedWorkLines = String(work || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const wasAssisted = Array.isArray(assistanceEvents) && assistanceEvents.length > 0;
+    const actionEvals = Array.isArray(evaluation.actionEvaluations) ? evaluation.actionEvaluations : [];
+
+    const capturedActions = normalizedWorkLines.map((line, idx) =>
+      createLearnerAction({
+        submissionId: submission.submissionId,
+        sequenceNo: idx + 1,
+        actionType: isCorrection ? "correction" : "step_entry",
+        content: line,
+        parentActionId: idx === 0 ? parentActionId : null,
+        isCorrection,
+        assisted: wasAssisted,
+        evaluationRef: evaluation.evaluationId,
+      })
+    );
+
+    if (String(answer || "").trim() || capturedActions.length === 0) {
+      capturedActions.push(
+        createLearnerAction({
+          submissionId: submission.submissionId,
+          sequenceNo: capturedActions.length + 1,
+          actionType: isCorrection ? "correction" : "final_answer",
+          content: String(answer || ""),
+          parentActionId,
+          isCorrection,
+          assisted: wasAssisted,
+          evaluationRef: evaluation.evaluationId,
+        })
+      );
+    }
+
+    const enrichedActions = capturedActions.map((act, idx) => ({
+      ...act,
+      evaluationStatus: actionEvals[idx]?.status || evaluation.evaluationState || null,
+    }));
+
+    const capturedAssistance = (Array.isArray(assistanceEvents) ? assistanceEvents : []).map((ast) =>
+      createAssistanceEvent({
+        submissionId: submission.submissionId,
+        actionId: ast?.actionId || parentActionId || null,
+        skillId: ast?.skillId || diagnosis?.skill?.id || question?.skillId || null,
+        type: ast?.type || "hint",
+        level: ast?.level ?? 1,
+        contentRef: ast?.contentRef || ast?.content || "",
+        requestedByLearner: ast?.requestedByLearner !== false,
+      })
+    );
+
+    // ── STEP 6: ATOMIC COMMIT (ATTEMPT + EVIDENCE + MISTAKE + OUTBOX) ──
     try {
       await this.attemptRepo.recordCompletedAttempt(
         submission.submissionId,
@@ -161,8 +225,35 @@ export class SubmitAnswerUseCase {
           work,
           timeSpentSeconds,
           isRepairing,
+          evidenceActions: enrichedActions,
+          assistanceEvents: capturedAssistance,
+          evaluatorId: evaluation.evaluatorId,
+          evaluatorVersion: evaluation.evaluatorVersion,
+          evaluationMode: evaluation.evaluationMode,
+          requirementsEvaluated: evaluation.requirementsEvaluated,
+          requirementsSatisfied: evaluation.requirementsSatisfied,
+          requirementsViolated: evaluation.requirementsViolated,
+          evaluatedAt: evaluation.evaluatedAt,
         }
       );
+
+      if (typeof this.attemptRepo.recordEvidenceRecords === "function") {
+        await this.attemptRepo
+          .recordEvidenceRecords(submission.submissionId, {
+            actions: isCorrection ? [] : enrichedActions,
+            corrections: isCorrection ? enrichedActions : [],
+            assistanceEvents: capturedAssistance,
+            userId,
+            skillId: diagnosis?.skill?.id || question?.skillId || null,
+            diagnosticStatus: diagnosis?.state || diagnosis?.status || null,
+            evaluatorId: evaluation.evaluatorId,
+            evaluatorVersion: evaluation.evaluatorVersion,
+            requirementsEvaluated: evaluation.requirementsEvaluated,
+            requirementsSatisfied: evaluation.requirementsSatisfied,
+            requirementsViolated: evaluation.requirementsViolated,
+            evaluatedAt: evaluation.evaluatedAt,
+          });
+      }
 
       // Single mistake creation authority: save mistake ONLY for diagnosed incorrect non-repair submissions
       const isDiagnosed =
@@ -176,8 +267,8 @@ export class SubmitAnswerUseCase {
           chapterId,
           questionIndex: qIdx,
           questionText: question.q || question.stem || "",
-          correctAnswer: rawRes?.correctAnswer || question.ans || "",
-          solution: rawRes?.solution || "",
+          correctAnswer: evaluation.correctAnswer || question.ans || "",
+          solution: evaluation.solution || "",
           diagnosis,
         }).catch(() => {});
       }
@@ -187,7 +278,15 @@ export class SubmitAnswerUseCase {
 
     // ── STEP 7: ASSEMBLE UI FEEDBACK OBJECT ──
     return {
-      ...rawRes,
+      ...evaluation,
+      isCorrect,
+      grade: evaluation.grade,
+      evaluationState: evaluation.evaluationState,
+      evaluatorId: evaluation.evaluatorId,
+      evaluatorVersion: evaluation.evaluatorVersion,
+      requirementsEvaluated: evaluation.requirementsEvaluated,
+      requirementsSatisfied: evaluation.requirementsSatisfied,
+      requirementsViolated: evaluation.requirementsViolated,
       submissionId: submission.submissionId,
       studentAnswer: answer,
       userAnswer: answer,
@@ -197,12 +296,16 @@ export class SubmitAnswerUseCase {
       teacherDiagnosis: diagnosis,
       canonicalDiagnosis: diagnosis,
       analysis: {
-        ...(rawRes?.analysis || {}),
+        ...(evaluation.analysis || {}),
         teacherDiagnosis: diagnosis,
       },
       repairPlan,
       whatWentWrong: repairPlan?.whatWentWrong,
       rule: repairPlan?.rule,
+      evidenceHistory: {
+        actions: capturedActions,
+        assistanceEvents: capturedAssistance,
+      },
     };
   }
 }

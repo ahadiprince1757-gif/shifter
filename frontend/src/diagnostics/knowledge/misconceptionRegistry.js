@@ -172,6 +172,184 @@ export const Misconceptions = {
       return null;
     },
   },
+
+  // --- Signed Integer Subtraction ---
+  NEGATIVE_INTEGER_SUBTRACTION: {
+    code: "NEGATIVE_INTEGER_SUBTRACTION",
+    name: "Subtracting Absolute Values on Negative Subtraction",
+    diagnose: ({ studentAnswer, questionText, userWork }) => {
+      const text = `${questionText || ""} ${userWork || ""}`;
+      const m = text.match(/(-\d+)\s*-\s*(\d+)/);
+      if (!m) return null;
+      const a = parseInt(m[1], 10); // negative, e.g. -3
+      const b = parseInt(m[2], 10); // positive, e.g. 5
+      const expected = a - b; // -8
+      const absDiff = Math.abs(Math.abs(a) - b); // 2
+      const studentVal = parseFloat(String(studentAnswer || "").trim());
+      if (Number.isNaN(studentVal) || studentVal === expected) return null;
+
+      if (studentVal === absDiff || studentVal === -absDiff || studentVal === a + b) {
+        return {
+          errorType: "NEGATIVE_INTEGER_SUBTRACTION",
+          whatYouDid: `You evaluated ${a} - ${b} as ${studentVal} instead of moving ${b} units further left from ${a}.`,
+          whyThisIsWrong: [
+            `Starting at ${a} on the number line and subtracting ${b} moves ${b} steps to the left (more negative), giving ${expected}.`,
+            `Subtracting ${b} from ${a} is equivalent to adding two negatives: ${a} + (-${b}) = ${expected}.`,
+          ],
+          theRightWay: [
+            `Start at ${a} on the number line.`,
+            `Move ${b} units to the left because you are subtracting ${b}.`,
+            `Arrive at ${expected}.`,
+          ],
+          remember:
+            "Subtracting a positive number always moves LEFT on the number line: -a - b = -(a + b).",
+          probe: {
+            question: "What is -4 - 6?",
+            options: ["-10", "-2", "2", "10"],
+            correctAnswer: "-10",
+            purpose: "Distinguishes negative-number direction misconception from a slip.",
+          },
+        };
+      }
+      return null;
+    },
+  },
+
+  // --- Linear Equation Transposition Sign-Flip ---
+  EQUATION_TRANSPOSITION_SIGN_FLIP: {
+    code: "EQUATION_TRANSPOSITION_SIGN_FLIP",
+    name: "Transposition Sign-Flip in Linear Equation",
+    diagnose: ({ studentAnswer, questionText, userWork }) => {
+      const m = String(questionText || "").match(/(\d*)\s*([a-zA-Z])\s*([+-])\s*(\d+)\s*=\s*(-?\d+)/);
+      if (!m) return null;
+      const coeff = m[1] ? parseInt(m[1], 10) : 1;
+      const variable = m[2];
+      const op = m[3];
+      const constant = parseInt(m[4], 10);
+      const rhs = parseInt(m[5], 10);
+      if (!coeff) return null;
+
+      // Wrong transposition keeps same sign instead of inverting
+      const wrongRhs = op === "+" ? rhs + constant : rhs - constant;
+      const wrongSol = wrongRhs / coeff;
+      const studentVal = parseFloat(String(studentAnswer || "").replace(new RegExp(`^${variable}\\s*=\\s*`, "i"), "").trim());
+      const hasFlipInWork = new RegExp(`${coeff}${variable}\\s*=\\s*${rhs}\\s*\\${op}\\s*${constant}`).test(
+        String(userWork || "").replace(/\s+/g, "")
+      );
+
+      if (hasFlipInWork || (!Number.isNaN(studentVal) && Math.abs(studentVal - wrongSol) < 1e-6)) {
+        const correctRhs = op === "+" ? rhs - constant : rhs + constant;
+        const inverseOp = op === "+" ? "-" : "+";
+        return {
+          errorType: "EQUATION_TRANSPOSITION_SIGN_FLIP",
+          whatYouDid: `You moved ${op}${constant} to the other side without reversing its sign to ${inverseOp}${constant}.`,
+          whyThisIsWrong: [
+            `To keep an equation balanced, whatever operation is applied to one side must be undone with its inverse operation on both sides.`,
+            `Instead of ${coeff}${variable} = ${rhs} ${op} ${constant}, subtracting/adding ${constant} gives ${coeff}${variable} = ${rhs} ${inverseOp} ${constant} = ${correctRhs}.`,
+          ],
+          theRightWay: [
+            `Apply the inverse operation to both sides: ${coeff}${variable} = ${rhs} ${inverseOp} ${constant} = ${correctRhs}.`,
+            `Divide both sides by ${coeff}: ${variable} = ${correctRhs / coeff}.`,
+          ],
+          remember:
+            "When moving a term across '=', always use the inverse operation (+ becomes -, - becomes +).",
+          probe: {
+            question: `Solve for ${variable}: 3${variable} + 4 = 19`,
+            options: ["5", "23/3", "15", "7"],
+            correctAnswer: "5",
+            purpose: "Verifies inverse operation during linear equation transposition.",
+          },
+        };
+      }
+      return null;
+    },
+  },
+
+  // --- Unsimplified Fraction Form ---
+  UNSIMPLIFIED_FRACTION: {
+    code: "UNSIMPLIFIED_FRACTION",
+    name: "Equivalent Fraction Not Reduced to Lowest Terms",
+    diagnose: ({ studentAnswer, questionText, expectedAnswer }) => {
+      if (!/\b(simplif(y|ied)|lowest\s+terms|reduce)\b/i.test(String(questionText || ""))) {
+        return null;
+      }
+      const sMatch = String(studentAnswer || "").trim().match(/^([+-]?\d+)\s*\/\s*([+-]?\d+)$/);
+      const eMatch = String(expectedAnswer || "").trim().match(/^([+-]?\d+)\s*\/\s*([+-]?\d+)$/);
+      if (!sMatch || !eMatch) return null;
+      const sNum = Number(sMatch[1]);
+      const sDen = Number(sMatch[2]);
+      const eNum = Number(eMatch[1]);
+      const eDen = Number(eMatch[2]);
+      if (sDen === 0 || eDen === 0) return null;
+      if (Math.abs(sNum / sDen - eNum / eDen) < 1e-6 && Math.abs(sDen) > Math.abs(eDen)) {
+        return {
+          errorType: "UNSIMPLIFIED_FRACTION",
+          whatYouDid: `You wrote ${studentAnswer}, which has the same value as ${expectedAnswer}, but is not reduced to lowest terms.`,
+          whyThisIsWrong: [
+            `The question asked you to simplify to lowest terms.`,
+            `Numerator and denominator in ${studentAnswer} still share a common factor greater than 1.`,
+          ],
+          theRightWay: [
+            `Find the greatest common factor (GCF) of numerator and denominator.`,
+            `Divide both numerator and denominator by the GCF to get ${expectedAnswer}.`,
+          ],
+          remember:
+            "Simplifying a fraction means dividing top and bottom by their greatest common factor until only 1 divides both.",
+          probe: {
+            question: "Simplify 6/9 to lowest terms.",
+            options: ["2/3", "3/4", "6/9", "1/3"],
+            correctAnswer: "2/3",
+            purpose: "Checks whether the student divides both parts by the GCF.",
+          },
+        };
+      }
+      return null;
+    },
+  },
+
+  // --- Arithmetic Slip During Valid Algebra ---
+  ALGEBRA_ARITHMETIC_SLIP: {
+    code: "ALGEBRA_ARITHMETIC_SLIP",
+    name: "Arithmetic Slip During Valid Algebraic Manipulation",
+    diagnose: ({ userWork }) => {
+      if (!userWork || !String(userWork).includes("=")) return null;
+      const lines = String(userWork).split(/[\n;]+/).map((s) => s.trim()).filter(Boolean);
+      if (lines.length < 2) return null;
+      // Handled when stepEvaluator localizes final_division_arithmetic_slip
+      const last = lines[lines.length - 1];
+      const prev = lines[lines.length - 2];
+      const prevM = prev.match(/^(\d+)\s*([a-zA-Z])\s*=\s*(-?\d+(?:\.\d+)?)$/);
+      const lastM = last.match(/^([a-zA-Z])\s*=\s*(-?\d+(?:\.\d+)?)$/);
+      if (prevM && lastM && prevM[2].toLowerCase() === lastM[1].toLowerCase()) {
+        const coeff = parseFloat(prevM[1]);
+        const rhs = parseFloat(prevM[3]);
+        const expected = rhs / coeff;
+        const actual = parseFloat(lastM[2]);
+        if (coeff !== 0 && Math.abs(expected - actual) > 1e-6) {
+          return {
+            errorType: "ALGEBRA_ARITHMETIC_SLIP",
+            whatYouDid: `Your algebraic setup reached ${prev}, which is valid, but dividing ${rhs} by ${coeff} gave ${actual} instead of ${expected}.`,
+            whyThisIsWrong: [
+              `Your algebraic isolation of ${prevM[2]} was on the right track, but the final division ${rhs} ÷ ${coeff} equals ${expected}, not ${actual}.`,
+            ],
+            theRightWay: [
+              `Keep your algebraic step: ${prev}.`,
+              `Divide both sides carefully by ${coeff}: ${prevM[2]} = ${rhs} ÷ ${coeff} = ${expected}.`,
+            ],
+            remember:
+              "Double-check the final division step after isolating the variable.",
+            probe: {
+              question: "If 3x = 12, what is x?",
+              options: ["4", "3", "9", "36"],
+              correctAnswer: "4",
+              purpose: "Checks final division accuracy after algebraic isolation.",
+            },
+          };
+        }
+      }
+      return null;
+    },
+  },
 };
 
 export function findKnownMisconception(context) {

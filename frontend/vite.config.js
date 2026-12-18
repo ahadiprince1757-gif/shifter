@@ -173,5 +173,19 @@ export default defineConfig(({ mode }) => {
   server: {
     port: 5173,
   },
+  test: {
+    testTimeout: 20000,
+    include: ['src/tests/**/*.test.js'],
+    exclude: [
+      '**/node_modules/**',
+      '**/dist/**',
+      'src/tests/attemptRepository.test.js',
+      'src/tests/circuitBreaker.test.js',
+      'src/tests/domainContracts.test.js',
+      'src/tests/domainDiagnosticEngine.test.js',
+      'src/tests/submissionUseCase.test.js',
+      'src/tests/universalLearningDiagnosis.test.js',
+    ],
+  },
   };
 })

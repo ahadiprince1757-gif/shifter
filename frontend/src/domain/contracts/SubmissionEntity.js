@@ -49,11 +49,19 @@ export function createSubmissionEntity({
   topicId = null,
   subjectId = null,
   chapterId = null,
+  skillId = null,
+  subskillId = null,
+  subtopicId = null,
+  learningObjectiveId = null,
+  curriculumVersion = null,
+  sessionId = null,
   answer = "",
   work = "",
   inputMode = "conceptual",
+  interactionMode = null,
   question = null,
   clientTimestamp = null,
+  actionHistoryIds = [],
   processingStatus = PROCESSING_STATUS.CAPTURED,
   evaluationStatus = EVALUATION_STATUS.PENDING,
   diagnosisStatus = DIAGNOSIS_OUTCOME_STATUS.PENDING,
@@ -82,6 +90,11 @@ export function createSubmissionEntity({
     schema_version: schema_version ?? schemaVersion,
   });
 
+  const capturedAt = clientTimestamp || new Date().toISOString();
+  const rawAnswer = String(answer || "");
+  const rawWork = String(work || "");
+  const resolvedMode = String(interactionMode || inputMode || "conceptual");
+
   return {
     submissionId: submissionId || generateSubmissionId(),
     userId: userId || "anonymous",
@@ -89,13 +102,27 @@ export function createSubmissionEntity({
     topicId,
     subjectId,
     chapterId,
-    answer: String(answer || ""),
-    work: String(work || ""),
-    studentAnswer: String(answer || ""),
-    userWork: String(work || ""),
-    inputMode: String(inputMode || "conceptual"),
+    skillId: skillId || question?.skillId || question?.skill_id || null,
+    subskillId: subskillId || question?.subskillId || question?.subskill_id || null,
+    subtopicId: subtopicId || question?.subtopicId || question?.subtopic_id || null,
+    learningObjectiveId:
+      learningObjectiveId || question?.learningObjectiveId || question?.learning_objective_id || null,
+    curriculumVersion: curriculumVersion || question?.curriculumVersion || null,
+    sessionId: sessionId || null,
+    answer: rawAnswer,
+    work: rawWork,
+    studentAnswer: rawAnswer,
+    userWork: rawWork,
+    originalResponse: Object.freeze({
+      answer: rawAnswer,
+      work: rawWork,
+      capturedAt,
+    }),
+    actionHistoryIds: Array.isArray(actionHistoryIds) ? [...actionHistoryIds] : [],
+    inputMode: resolvedMode,
+    interactionMode: resolvedMode,
     question: question && typeof question === "object" ? question : null,
-    clientTimestamp: clientTimestamp || new Date().toISOString(),
+    clientTimestamp: capturedAt,
     processingStatus,
     evaluationStatus,
     diagnosisStatus,

@@ -109,6 +109,13 @@ db.version(23).stores({
   user_note_revisions: "++id, [user_id+topic_key+revision_hash], user_id, topic_key, created_at",
 });
 
+// Version 24 (Universal Evidence Model Phase 1): Additive query indexes on local_attempt_evidence
+// Preserves all v23 records and indexes; sequence uniqueness is enforced at repository transaction level.
+db.version(24).stores({
+  local_attempt_evidence:
+    "++id, attempt_id, submission_id, [submission_id+sequence_no], user_id, skill_id, diagnostic_status, record_kind, action_id, parent_action_id",
+});
+
 db.on("populate", () => {
   console.log("Database initialized for the first time.");
 });
