@@ -77,16 +77,30 @@ export class EnglishEvaluatorAdapter {
       requirementsSatisfied.push("end_punctuation");
     }
 
-    // Check explicit accepted alternatives first, then grader
+    // Check explicit accepted alternatives first, then exact/strict grammar comparison when expected sentence is given
     const accepted = Array.isArray(question.acceptedAnswers) ? question.acceptedAnswers : [];
     const normAns = ans.toLowerCase().replace(/\s+/g, " ");
+    const normExp = String(expected || "").trim().toLowerCase().replace(/\s+/g, " ");
     const matchesAccepted = accepted.some(
       (alt) => String(alt || "").trim().toLowerCase().replace(/\s+/g, " ") === normAns
     );
 
-    const raw = matchesAccepted
-      ? { isCorrect: true, grade: GRADE_STATUS.CORRECT, correctAnswer: String(expected || accepted[0] || "") }
-      : evaluateAnswer(originalAnswer, question, originalWork);
+    let raw;
+    if (matchesAccepted) {
+      raw = { isCorrect: true, grade: GRADE_STATUS.CORRECT, correctAnswer: String(expected || accepted[0] || "") };
+    } else if (normExp && /correct|rewrite|grammar|tense|agreement/i.test(String(question.q || ""))) {
+      const stripPunct = (s) => s.replace(/[.!?]+$/g, "").trim();
+      const exactGrammarMatch =
+        normAns === normExp ||
+        (!question.requireEndPunctuation && stripPunct(normAns) === stripPunct(normExp));
+      raw = {
+        isCorrect: exactGrammarMatch,
+        grade: exactGrammarMatch ? GRADE_STATUS.CORRECT : GRADE_STATUS.INCORRECT,
+        correctAnswer: String(expected),
+      };
+    } else {
+      raw = evaluateAnswer(originalAnswer, question, originalWork);
+    }
 
     const isGrammarOk = Boolean(raw.isCorrect);
     if (isGrammarOk) requirementsSatisfied.push("meaning_and_grammar");

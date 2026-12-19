@@ -173,6 +173,52 @@ function sanitizeUniversalFeedbackForClient(uf) {
   };
 }
 
+function sanitizeCorrectiveInstructionForClient(ci) {
+  if (!ci || typeof ci !== "object") return null;
+  return {
+    status: ci.status || "unsupported",
+    corrections: Array.isArray(ci.corrections)
+      ? ci.corrections.map((c, idx) => ({
+          correctionId: `corr_${idx + 1}`,
+          skillId: c.skillId || null,
+          where: c.where
+            ? {
+                locationType: c.where.locationType || "whole_response",
+                learnerText: c.where.learnerText || "",
+              }
+            : null,
+          why: c.why
+            ? {
+                explanation: c.why.explanation || "",
+              }
+            : null,
+          how: c.how
+            ? {
+                correctedStep: c.how.correctedStep || null,
+                steps: Array.isArray(c.how.steps)
+                  ? c.how.steps.map((s) => ({
+                      order: Number(s.order || 0),
+                      instruction: String(s.instruction || ""),
+                      expression: String(s.expression || ""),
+                    }))
+                  : [],
+                finalAnswer: c.how.finalAnswer
+                  ? {
+                      value: c.how.finalAnswer.value ?? null,
+                      unit: c.how.finalAnswer.unit || null,
+                    }
+                  : null,
+              }
+            : null,
+          remember: c.remember || null,
+          preservedUnderstanding: Array.isArray(c.preservedUnderstanding)
+            ? c.preservedUnderstanding.map(String)
+            : [],
+        }))
+      : [],
+  };
+}
+
 function buildAuthoritativeFeedbackDto({
   submissionId = null,
   authorityStatus = AUTHORITY_STATUS.SERVER_VERIFIED,
@@ -184,6 +230,7 @@ function buildAuthoritativeFeedbackDto({
   multiErrorPlan = null,
   historyContext = null,
   instructionalSolution = null,
+  correctiveInstruction = null,
 } = {}) {
   const isCorrect = Boolean(evalResult?.isCorrect);
   const isSupported = evalResult?.evaluationState !== "unsupported_evaluation";
@@ -350,6 +397,7 @@ function buildAuthoritativeFeedbackDto({
             limitationNote: instructionalSolution.limitationNote || null,
           }
         : null,
+      correctiveInstruction: sanitizeCorrectiveInstructionForClient(correctiveInstruction),
       universalFeedback: uf,
     },
     repair:

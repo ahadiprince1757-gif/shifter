@@ -725,6 +725,8 @@ function FeedbackDisplay({
           ========================================================== */}
       <TeacherFeedbackView
         diagnosis={teacherDiagnosis}
+        feedbackDto={feedback?.feedbackDto || null}
+        authorityStatus={feedback?.authorityStatus || null}
         rawAnswer={rawAnswer}
         steps={steps}
         why={why}

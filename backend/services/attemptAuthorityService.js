@@ -292,6 +292,7 @@ async function evaluateAuthoritativeAttempt({
     let multiErrorPlan = null;
     let historyContext = null;
     let instructionalSolution = null;
+    let correctiveInstruction = null;
     try {
       const planOut = await backendIntelligence.buildUnderstandingAndMinimalIntervention({
         diagnosis: diagResult,
@@ -313,12 +314,14 @@ async function evaluateAuthoritativeAttempt({
       multiErrorPlan = planOut.multiErrorPlan;
       historyContext = planOut.historyContext;
       instructionalSolution = planOut.instructionalSolution;
+      correctiveInstruction = planOut.correctiveInstruction;
     } catch {
       understanding = null;
       minimalIntervention = null;
       multiErrorPlan = null;
       historyContext = null;
       instructionalSolution = null;
+      correctiveInstruction = null;
     }
 
     rawDiagResult = diagResult;
@@ -336,6 +339,7 @@ async function evaluateAuthoritativeAttempt({
       multiErrorPlan,
       historyContext,
       instructionalSolution,
+      correctiveInstruction,
     });
     const gate = validateZeroContradiction({
       submissionId,

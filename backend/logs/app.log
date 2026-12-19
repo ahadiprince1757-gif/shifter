@@ -117,3 +117,17 @@
 {"timestamp":"2026-12-19T18:08:20.061Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
 {"timestamp":"2026-12-19T18:08:23.739Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
 {"timestamp":"2026-12-19T18:08:29.404Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:29:56.189Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:30:03.955Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:30:12.965Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:30:24.881Z","level":"warn","action":"ACTION_POST_REPAIR_MASTERY_WARN","userId":null,"requestId":"1797708624856-9cz5xnq29","category":"user_action","result":"warn","error":"supabase.from(...).upsert is not a function"}
+{"timestamp":"2026-12-19T19:30:30.436Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:30:37.440Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:30:48.941Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:31:17.439Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:31:36.604Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:32:14.078Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:32:20.130Z","level":"warn","action":"ACTION_POST_REPAIR_MASTERY_WARN","userId":null,"requestId":"1797708740112-oeebse4h1","category":"user_action","result":"warn","error":"supabase.from(...).upsert is not a function"}
+{"timestamp":"2026-12-19T19:32:24.740Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:32:31.331Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}
+{"timestamp":"2026-12-19T19:32:42.524Z","level":"warn","action":"ACTION_SUPABASE_INIT_SKIPPED","userId":null,"category":"user_action","result":"warn","reason":"SUPABASE_URL or SUPABASE_KEY missing"}

@@ -28,6 +28,8 @@ import StandardAnswer from "../../feedback/StandardAnswer";
  */
 export default function TeacherFeedbackView({
   diagnosis,
+  feedbackDto: propFeedbackDto = null,
+  authorityStatus: propAuthorityStatus = null,
   rawAnswer = "",
   steps = [],
   why = "",
@@ -39,10 +41,11 @@ export default function TeacherFeedbackView({
   subject = "",
   topic = "",
 }) {
-  if (!diagnosis && !diagnosis?.feedbackDto) return null;
+  if (!diagnosis && !propFeedbackDto && !diagnosis?.feedbackDto) return null;
 
-  const feedbackDto = diagnosis?.feedbackDto || null;
+  const feedbackDto = propFeedbackDto || diagnosis?.feedbackDto || null;
   const authorityStatus =
+    propAuthorityStatus ||
     diagnosis?.authorityStatus ||
     feedbackDto?.authorityStatus ||
     null;
@@ -183,9 +186,9 @@ export default function TeacherFeedbackView({
   // Verification Probe
   const targetVerification = verification || probe || null;
 
-  // Breakdown step info if multi-line working exists
-  const breakStepIndex = stepAnalysis?.whereYourWorkingBrokeDown?.stepIndex ?? parsedStudentSteps.length;
-  const breakStudentStep = stepAnalysis?.whereYourWorkingBrokeDown?.studentStep || parsedStudentSteps[parsedStudentSteps.length - 1] || studentAns;
+  // Breakdown step info if multi-line working exists (NEVER blame the last line by default)
+  const breakStepIndex = stepAnalysis?.whereYourWorkingBrokeDown?.stepIndex ?? null;
+  const breakStudentStep = stepAnalysis?.whereYourWorkingBrokeDown?.studentStep || null;
   const correctedStepVal = stepAnalysis?.whereYourWorkingBrokeDown?.correctedStep || expectedAnswer;
 
   // Normalized why points
@@ -227,6 +230,13 @@ export default function TeacherFeedbackView({
     const fb = feedbackDto.feedback || {};
     const sol = fb.instructionalSolution || {};
     const ce = fb.counterExample || uf?.response?.counterExample || null;
+    const corrective = fb.correctiveInstruction || null;
+    const hasCorrective =
+      !feedbackDto.isCorrect &&
+      corrective &&
+      (corrective.status === "available" || corrective.status === "partially_available") &&
+      Array.isArray(corrective.corrections) &&
+      corrective.corrections.length > 0;
     const demonstrated = Array.isArray(fb.demonstratedUnderstanding)
       ? fb.demonstratedUnderstanding.map((d) => (typeof d === "string" ? d : d?.label || d?.skillId)).filter(Boolean)
       : [];
@@ -291,65 +301,126 @@ export default function TeacherFeedbackView({
           </ContentSection>
         )}
 
-        {/* SECTION 3 — WHERE YOUR RESPONSE NEEDS CORRECTION */}
-        {!feedbackDto.isCorrect && (ce || feedbackDto.diagnosis?.error?.whatFailed?.length > 0) && (
-          <ContentSection title="WHERE YOUR RESPONSE NEEDS CORRECTION">
-            {ce && (
-              <div style={{ marginBottom: "var(--space-2)" }}>
-                {ce.yourCalculation && (
-                  <p className="type-body" style={{ margin: "2px 0" }}>
-                    <strong>Your calculation:</strong> <code>{ce.yourCalculation}</code>
+        {/* SECTION 3 — WHERE, WHY & HOW (CORRECTIVE INSTRUCTION ENGINE) */}
+        {hasCorrective ? (
+          corrective.corrections.map((corr, cIdx) => (
+            <ContentSection
+              key={corr.correctionId || cIdx}
+              title={corrective.corrections.length > 1 ? `CORRECTION ${cIdx + 1}` : "HOW TO CORRECT THIS"}
+            >
+              {corr.where && (
+                <div style={{ marginBottom: "var(--space-2)" }}>
+                  <div className="type-meta" style={{ textTransform: "uppercase", marginBottom: "2px" }}>
+                    WHERE
+                  </div>
+                  <p className="type-body" style={{ margin: 0 }}>
+                    <code>{corr.where.learnerText}</code>
+                    {corr.where.locationType ? ` (${corr.where.locationType})` : ""}
+                  </p>
+                </div>
+              )}
+              {corr.why?.explanation && (
+                <div style={{ marginBottom: "var(--space-2)" }}>
+                  <div className="type-meta" style={{ textTransform: "uppercase", marginBottom: "2px" }}>
+                    WHY
+                  </div>
+                  <div className="type-body">
+                    <Markdown>{corr.why.explanation}</Markdown>
+                  </div>
+                </div>
+              )}
+              {corr.how && Array.isArray(corr.how.steps) && corr.how.steps.length > 0 && (
+                <div style={{ marginBottom: "var(--space-2)" }}>
+                  <div className="type-meta" style={{ textTransform: "uppercase", marginBottom: "4px" }}>
+                    HOW
+                  </div>
+                  {corr.how.correctedStep && (
+                    <p className="type-body" style={{ marginBottom: "4px" }}>
+                      <strong>Corrected step:</strong> <code>{corr.how.correctedStep}</code>
+                    </p>
+                  )}
+                  <StepList>
+                    {corr.how.steps.map((st, sIdx) => (
+                      <StepItem key={sIdx} number={st.order || sIdx + 1}>
+                        <span>{st.instruction}: </span>
+                        <code>{st.expression}</code>
+                      </StepItem>
+                    ))}
+                  </StepList>
+                  {corr.how.finalAnswer?.value != null && (
+                    <p className="type-body" style={{ marginTop: "4px" }}>
+                      <strong>Final answer:</strong> {corr.how.finalAnswer.value}
+                      {corr.how.finalAnswer.unit ? ` ${corr.how.finalAnswer.unit}` : ""}
+                    </p>
+                  )}
+                </div>
+              )}
+              {corr.remember && <RememberRule ruleText={corr.remember} title="PRINCIPLE TO REMEMBER" />}
+            </ContentSection>
+          ))
+        ) : (
+          <>
+            {/* SECTION 3 — WHERE YOUR RESPONSE NEEDS CORRECTION */}
+            {!feedbackDto.isCorrect && (ce || feedbackDto.diagnosis?.error?.whatFailed?.length > 0) && (
+              <ContentSection title="WHERE YOUR RESPONSE NEEDS CORRECTION">
+                {ce && (
+                  <div style={{ marginBottom: "var(--space-2)" }}>
+                    {ce.yourCalculation && (
+                      <p className="type-body" style={{ margin: "2px 0" }}>
+                        <strong>Your calculation:</strong> <code>{ce.yourCalculation}</code>
+                      </p>
+                    )}
+                    {ce.correctApplication && (
+                      <p className="type-body" style={{ margin: "2px 0" }}>
+                        <strong>Correct application:</strong> <code>{ce.correctApplication}</code>
+                      </p>
+                    )}
+                  </div>
+                )}
+                {Array.isArray(feedbackDto.diagnosis?.error?.whatFailed) &&
+                  feedbackDto.diagnosis.error.whatFailed.map((f, idx) => (
+                    <p key={idx} className="type-body" style={{ color: "var(--state-error, #dc2626)", margin: "2px 0" }}>
+                      • {f}
+                    </p>
+                  ))}
+              </ContentSection>
+            )}
+
+            {/* SECTION 4 — UNDERSTAND WHY IT IS INCORRECT */}
+            {fb.explanation && (
+              <ContentSection title="UNDERSTAND WHY">
+                <div className="type-body">
+                  <Markdown>{fb.explanation}</Markdown>
+                </div>
+              </ContentSection>
+            )}
+
+            {/* SECTION 5 — THE CORRECT APPROACH */}
+            {(solutionSteps.length > 0 || finalAns || sol.limitationNote) && (
+              <ContentSection title="THE CORRECT APPROACH">
+                {sol.approach && (
+                  <p className="type-body" style={{ marginBottom: "var(--space-2)" }}>
+                    {sol.approach}
                   </p>
                 )}
-                {ce.correctApplication && (
-                  <p className="type-body" style={{ margin: "2px 0" }}>
-                    <strong>Correct application:</strong> <code>{ce.correctApplication}</code>
+                {solutionSteps.length > 0 && <CorrectMethod steps={solutionSteps} title="" />}
+                {finalAns && !feedbackDto.isCorrect && (
+                  <p className="type-body" style={{ marginTop: "var(--space-2)" }}>
+                    <strong>Expected result:</strong> {finalAns}
                   </p>
                 )}
-              </div>
+                {sol.limitationNote && solutionSteps.length === 0 && (
+                  <p className="type-body" style={{ color: "var(--text-secondary)", fontSize: "13px" }}>
+                    {sol.limitationNote}
+                  </p>
+                )}
+              </ContentSection>
             )}
-            {Array.isArray(feedbackDto.diagnosis?.error?.whatFailed) &&
-              feedbackDto.diagnosis.error.whatFailed.map((f, idx) => (
-                <p key={idx} className="type-body" style={{ color: "var(--state-error, #dc2626)", margin: "2px 0" }}>
-                  • {f}
-                </p>
-              ))}
-          </ContentSection>
-        )}
 
-        {/* SECTION 4 — UNDERSTAND WHY IT IS INCORRECT */}
-        {fb.explanation && (
-          <ContentSection title="UNDERSTAND WHY">
-            <div className="type-body">
-              <Markdown>{fb.explanation}</Markdown>
-            </div>
-          </ContentSection>
+            {/* SECTION 6 — PRINCIPLE TO REMEMBER */}
+            {fb.reminder && <RememberRule ruleText={fb.reminder} title="PRINCIPLE TO REMEMBER" />}
+          </>
         )}
-
-        {/* SECTION 5 — THE CORRECT APPROACH */}
-        {(solutionSteps.length > 0 || finalAns || sol.limitationNote) && (
-          <ContentSection title="THE CORRECT APPROACH">
-            {sol.approach && (
-              <p className="type-body" style={{ marginBottom: "var(--space-2)" }}>
-                {sol.approach}
-              </p>
-            )}
-            {solutionSteps.length > 0 && <CorrectMethod steps={solutionSteps} title="" />}
-            {finalAns && !feedbackDto.isCorrect && (
-              <p className="type-body" style={{ marginTop: "var(--space-2)" }}>
-                <strong>Expected result:</strong> {finalAns}
-              </p>
-            )}
-            {sol.limitationNote && solutionSteps.length === 0 && (
-              <p className="type-body" style={{ color: "var(--text-secondary)", fontSize: "13px" }}>
-                {sol.limitationNote}
-              </p>
-            )}
-          </ContentSection>
-        )}
-
-        {/* SECTION 6 — PRINCIPLE TO REMEMBER */}
-        {fb.reminder && <RememberRule ruleText={fb.reminder} title="PRINCIPLE TO REMEMBER" />}
 
         {/* SECTIONS 7 & 8 — TARGETED REPAIR & VERIFICATION */}
         {repairInfo && repairInfo.repairObjective && !feedbackDto.isCorrect && (
