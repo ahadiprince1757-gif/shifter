@@ -43,6 +43,7 @@ import {
   createRepairPlan,
   selectRepairIntervention,
 } from "../utils/repairInterventionSelector.js";
+import { createTestBackendAuthorityTransport } from "./helpers/backendAuthorityTransport.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -184,6 +185,18 @@ const PHYSICS_SPEED_QUESTION = {
   skillId: "physics.mechanics.speed",
 };
 
+const submitUseCaseTransport = () =>
+  createTestBackendAuthorityTransport((qKey) => {
+    const map = {
+      [BODMAS_QUESTION.id]: BODMAS_QUESTION,
+      [MATCHING_RETEST_QUESTION.id]: MATCHING_RETEST_QUESTION,
+      [DIFFERENT_SKILL_SAME_TOPIC_QUESTION.id]: DIFFERENT_SKILL_SAME_TOPIC_QUESTION,
+      [MISSING_SKILL_SAME_TOPIC_QUESTION.id]: MISSING_SKILL_SAME_TOPIC_QUESTION,
+      [PHYSICS_SPEED_QUESTION.id]: PHYSICS_SPEED_QUESTION,
+    };
+    return map[qKey] || BODMAS_QUESTION;
+  });
+
 describe("Phase 2C — Repair & Retest Skill Identity Verification", () => {
   it("1. Matching diagnosed, repair, and retest skill IDs succeed end-to-end", async () => {
     const mockDb = createInMemoryMistakeDb();
@@ -193,7 +206,7 @@ describe("Phase 2C — Repair & Retest Skill Identity Verification", () => {
       apiResolveMistake: async () => true,
       networkService: { isOnline: true },
     });
-    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo);
+    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo, submitUseCaseTransport());
     const verifyUseCase = new VerifyRepairUseCase(mistakeRepo);
 
     // Step 1: Student fails BODMAS with written working -> DIAGNOSED
@@ -494,7 +507,7 @@ describe("Phase 2C — Repair & Retest Skill Identity Verification", () => {
     const mockDb = createInMemoryMistakeDb();
     const attemptRepo = createNoopAttemptRepo();
     const mistakeRepo = new MistakeRepository(mockDb);
-    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo);
+    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo, submitUseCaseTransport());
     const verifyUseCase = new VerifyRepairUseCase(mistakeRepo);
 
     // Bare wrong answer without working -> DiagnosticEngine returns INCONCLUSIVE
@@ -662,7 +675,7 @@ describe("Phase 2C — Repair & Retest Skill Identity Verification", () => {
       apiResolveMistake: async () => true,
       networkService: { isOnline: true },
     });
-    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo);
+    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo, submitUseCaseTransport());
     const verifyUseCase = new VerifyRepairUseCase(mistakeRepo);
 
     // 10a. Historical record is readable (Gaps / ledger compatibility)
@@ -783,7 +796,7 @@ describe("Phase 2C — Repair & Retest Skill Identity Verification", () => {
       apiResolveMistake: async () => true,
       networkService: { isOnline: true },
     });
-    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo);
+    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo, submitUseCaseTransport());
     const verifyUseCase = new VerifyRepairUseCase(mistakeRepo);
 
     // 1. Live failure submission (isRepairing = false)
@@ -847,7 +860,7 @@ describe("Phase 2C — Repair & Retest Skill Identity Verification", () => {
       apiResolveMistake: async () => true,
       networkService: { isOnline: true },
     });
-    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo);
+    const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepo, submitUseCaseTransport());
     const verifyUseCase = new VerifyRepairUseCase(mistakeRepo);
 
     const failRes = await submitUseCase.execute({

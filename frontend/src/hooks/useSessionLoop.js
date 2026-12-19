@@ -363,7 +363,8 @@ export function useSessionLoop({
               topicId: topic,
               originalQuestionIndex: qIdx,
               retestSubmissionId: feedbackRes.submissionId,
-              transitionMode: "provisional",
+              transitionMode: feedbackRes.pendingAuthority ? "provisional" : "confirmed",
+              evalResult: feedbackRes,
             });
 
             if (repairVerificationResult?.isPassed) {

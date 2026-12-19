@@ -28,7 +28,7 @@ import {
   MISSING_RETEST_SKILL,
   INCONCLUSIVE_DIAGNOSIS_NO_REPAIR,
 } from "../../domain/contracts/RepairVerificationContract.js";
-import { universalEvaluationCoordinator } from "../../domain/evaluation/index.js";
+import { evaluateOfflineProvisional } from "../../domain/evaluation/offlineProvisionalEvaluator.js";
 import { mistakeRepo } from "../../infrastructure/repositories/MistakeRepository.js";
 
 export {
@@ -59,20 +59,20 @@ export class VerifyRepairUseCase {
     retestSubmissionId = null,
     transitionMode = "confirmed", // "provisional" | "confirmed"
     evidenceContext = null,
+    evalResult: precomputedEvalResult = null,
   }) {
     // ── 1. ENFORCE INVARIANT: DIAGNOSED SKILL === REPAIR SKILL === RETEST SKILL ──
     validateRetestSkill(retestQuestion, repairPlan, originalDiagnosis);
 
-    // ── 2. EVALUATE RETEST ANSWER (SINGLE AUTHORITATIVE COORDINATOR) ──
-    const evalResult = universalEvaluationCoordinator.evaluate({
-      submission: {
+    // ── 2. USE AUTHORITATIVE RESULT IF PRESENT, ELSE PROVISIONAL OFFLINE CHECK ──
+    const evalResult =
+      precomputedEvalResult ||
+      evaluateOfflineProvisional({
         submissionId: retestSubmissionId || null,
         answer: studentAnswer,
         work: userWork,
-        subjectId: retestQuestion?.subject || retestQuestion?.subjectId || "general",
-      },
-      question: retestQuestion,
-    });
+        question: retestQuestion,
+      });
     const isPassed = Boolean(evalResult?.isCorrect);
 
     const verification = createRepairVerification({

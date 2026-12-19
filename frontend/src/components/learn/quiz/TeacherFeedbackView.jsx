@@ -39,7 +39,56 @@ export default function TeacherFeedbackView({
   subject = "",
   topic = "",
 }) {
-  if (!diagnosis) return null;
+  if (!diagnosis && !diagnosis?.feedbackDto) return null;
+
+  const feedbackDto = diagnosis?.feedbackDto || null;
+  const authorityStatus =
+    diagnosis?.authorityStatus ||
+    feedbackDto?.authorityStatus ||
+    null;
+  const evaluationState =
+    diagnosis?.evaluationState ||
+    feedbackDto?.evaluationState ||
+    null;
+
+  if (authorityStatus === "authority_rejected") {
+    return (
+      <div className="feedback-document-root" aria-label="Submission Rejected">
+        <div className="type-h3" style={{ color: "var(--state-error, #dc2626)", marginBottom: "var(--space-2)" }}>
+          Submission could not be verified
+        </div>
+        <p className="type-body" style={{ color: "var(--text-primary)" }}>
+          {feedbackDto?.feedback?.message || "The server rejected this submission. Please check your connection or sign in again and retry."}
+        </p>
+      </div>
+    );
+  }
+
+  if (authorityStatus === "provisional" || evaluationState === "unsupported_offline_evaluation") {
+    const provMsg = feedbackDto?.feedback?.message || diagnosis?.response?.whatYouDid || "Saved offline for authoritative review.";
+    const provExplain = feedbackDto?.feedback?.explanation || diagnosis?.response?.whyYourThinkingBroke || null;
+    return (
+      <div className="feedback-document-root" aria-label="Provisional Offline Feedback">
+        <div
+          className="type-h3"
+          style={{
+            color: isCorrect ? "var(--state-success, #16a34a)" : "var(--state-warning, #d97706)",
+            marginBottom: "var(--space-2)",
+          }}
+        >
+          {provMsg}
+        </div>
+        <p className="type-body" style={{ color: "var(--text-secondary)", fontSize: "13px", marginBottom: "var(--space-2)" }}>
+          Provisional offline result — authoritative diagnosis will synchronize when you are back online.
+        </p>
+        {provExplain && (
+          <p className="type-body" style={{ color: "var(--text-primary)" }}>
+            {provExplain}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   const {
     status,
@@ -165,7 +214,11 @@ export default function TeacherFeedbackView({
   // ==========================================================================
   // UNIVERSAL FEEDBACK INTELLIGENCE (DYNAMIC, CONDITIONAL RENDERER)
   // ==========================================================================
-  const uf = diagnosis.response?.universalFeedback || diagnosis.universalFeedback || null;
+  const uf =
+    diagnosis.response?.universalFeedback ||
+    diagnosis.universalFeedback ||
+    feedbackDto?.feedback?.universalFeedback ||
+    null;
   if (uf && uf.response) {
     const { assessment = {}, response: ufResp = {}, correctAnswer: ufCorrectAns } = uf;
     const finalAns = ufCorrectAns || expectedAnswer;

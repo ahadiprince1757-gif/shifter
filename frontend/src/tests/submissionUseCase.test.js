@@ -55,9 +55,78 @@ class MockMistakeRepo {
   }
 }
 
+const mockAuthorityTransport = async (payload) => ({
+  status: "INSERTED",
+  submission_id: payload.submission_id,
+  authority_status: "SERVER_VERIFIED",
+  server_is_correct: false,
+  server_score: 0,
+  server_grade: "incorrect",
+  evaluation: {
+    submissionId: payload.submission_id,
+    isCorrect: false,
+    grade: "incorrect",
+    evaluationState: "evaluated",
+    evaluatorId: "math_adapter",
+    evaluatorVersion: "1.0.0",
+  },
+  diagnosis: {
+    state: "DIAGNOSED",
+    status: "diagnosed",
+    diagnosedSkillId: "math-numbers-bodmas",
+    skill: { id: "math-numbers-bodmas", name: "BODMAS" },
+    diagnosis: {
+      category: "ARITHMETIC_SLIP",
+      smallestSkill: "math-numbers-bodmas",
+      brokenAt: "arithmetic_addition_slip",
+      explanation: "6 + 6 equals 12, not 13.",
+    },
+  },
+  feedbackDto: {
+    submissionId: payload.submission_id,
+    authorityStatus: "authoritative",
+    evaluationState: "evaluated",
+    isCorrect: false,
+    diagnosis: {
+      status: "confirmed",
+      diagnosedSkillId: "math-numbers-bodmas",
+      error: {
+        type: "ARITHMETIC_SLIP",
+        whatWasCorrect: ["2 * 3 = 6"],
+        whatFailed: ["6 + 6 = 13"],
+        whyItFailed: ["6 + 6 equals 12, not 13."],
+      },
+    },
+    feedback: {
+      message: "Check your final addition.",
+      explanation: "6 + 6 equals 12, not 13.",
+      correction: ["6 + 6 = 12"],
+      nextAction: "repair",
+    },
+    repair: {
+      repairSkillId: "math-numbers-bodmas",
+      interventionType: "targeted-practice",
+      ruleToRemember: "Check addition carefully.",
+      steps: ["6 + 6 = 12"],
+    },
+  },
+});
+
 const mockAttempt = new MockAttemptRepo();
 const mockMistake = new MockMistakeRepo();
-const submitUseCase = new SubmitAnswerUseCase(mockAttempt, mockMistake);
+const submitUseCase = new SubmitAnswerUseCase(mockAttempt, mockMistake, mockAuthorityTransport);
+const offlineSubmitUseCase = new SubmitAnswerUseCase(mockAttempt, mockMistake, async () => {
+  const err = new Error("NETWORK_DOWN");
+  err.isNetworkError = true;
+  throw err;
+});
+const rejectedSubmitUseCase = new SubmitAnswerUseCase(mockAttempt, mockMistake, async () => {
+  const err = new Error("ATTEMPT_PAYLOAD_CONFLICT");
+  err.status = 409;
+  err.code = "ATTEMPT_PAYLOAD_CONFLICT";
+  err.rejected = true;
+  throw err;
+});
 const verifyUseCase = new VerifyRepairUseCase(mockMistake);
 
 async function runTests() {
@@ -89,9 +158,35 @@ async function runTests() {
   assert(mockAttempt.savedPreEvaluation.work === "6+2*3\n6+6\n=13", "Pre-evaluation attempt preserved exact working");
   assert(mockAttempt.completed !== null, "Completed attempt committed atomically");
   assert(feedback.userWork === "6+2*3\n6+6\n=13", "Feedback preserves userWork");
+  assert(feedback.authorityStatus === "authoritative", "Online submission receives authoritative status");
   assert(feedback.teacherDiagnosis?.status === "diagnosed", "Teacher diagnosis status is 'diagnosed'");
   assert(feedback.teacherDiagnosis?.diagnosis?.brokenAt === "arithmetic_addition_slip", "Pinpoints arithmetic slip at 6+6=13");
   assert(mockMistake.savedMistakes.length === 1, "Mistake recorded in repository for diagnosed failure");
+
+  // 1B. Offline fallback uses provisional evaluator without fabricating diagnosis
+  const offlineFeedback = await offlineSubmitUseCase.execute({
+    submissionId: "sub_offline_1",
+    answer: "13",
+    work: "6+2*3\n6+6\n=13",
+    question: bodmasQuestion,
+    userId: "test_user_789",
+    topicId: "BODMAS / Order of Operations",
+    qIdx: 0,
+  });
+  assert(offlineFeedback.authorityStatus === "provisional", "Offline fallback returns provisional status");
+  assert(offlineFeedback.pendingAuthority === true, "Offline fallback marks pendingAuthority");
+  assert(offlineFeedback.submissionId === "sub_offline_1", "Offline fallback preserves stable submissionId");
+
+  // 1C. Server rejection does not silently become provisional
+  const rejectedFeedback = await rejectedSubmitUseCase.execute({
+    submissionId: "sub_rejected_1",
+    answer: "13",
+    question: bodmasQuestion,
+    userId: "test_user_789",
+    qIdx: 0,
+  });
+  assert(rejectedFeedback.authorityRejected === true, "Rejected submission sets authorityRejected");
+  assert(rejectedFeedback.authorityStatus === "authority_rejected", "Rejected submission sets authority_rejected status");
 
   // 2. VerifyRepair Invariant Enforcement
   console.log("\n[Test 2: VerifyRepair Skill Invariant]");

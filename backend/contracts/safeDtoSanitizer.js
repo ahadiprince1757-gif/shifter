@@ -38,6 +38,7 @@ function sanitizeEvaluationResultForClient(evalResult = {}) {
     evaluationId: rest.evaluationId || null,
     submissionId: rest.submissionId || null,
     actionId: rest.actionId || null,
+    evaluatorId: rest.evaluatorId || null,
     isCorrect: Boolean(rest.isCorrect),
     grade: rest.grade || "incorrect",
     evaluationState: rest.evaluationState || null,
@@ -93,6 +94,9 @@ function sanitizeLearningDiagnosisForClient(diag = {}, serverAuthorityStatus = A
           brokenAt: diag.diagnosis.brokenAt,
           explanation: diag.diagnosis.explanation,
           confidence: diag.diagnosis.confidence,
+          evidenceIds: Array.isArray(diag.diagnosis.evidenceIds)
+            ? diag.diagnosis.evidenceIds
+            : [],
         }
       : null,
     repair: diag.repair
@@ -109,7 +113,18 @@ function sanitizeLearningDiagnosisForClient(diag = {}, serverAuthorityStatus = A
           probe: diag.retest.probe || null,
         }
       : null,
-    response: diag.response || null,
+    response: diag.response
+      ? {
+          whatYouDid: diag.response.whatYouDid || null,
+          whatYouDidRight: Array.isArray(diag.response.whatYouDidRight)
+            ? diag.response.whatYouDidRight.map(String)
+            : [],
+          whyYourThinkingBroke: diag.response.whyYourThinkingBroke || null,
+          universalFeedback: sanitizeUniversalFeedbackForClient(
+            diag.response.universalFeedback || null
+          ),
+        }
+      : null,
     authority_status: safeAuthority,
     content_version: diag.content_version || "1.0.0",
     question_version: diag.question_version || "1.0.0",
@@ -119,8 +134,165 @@ function sanitizeLearningDiagnosisForClient(diag = {}, serverAuthorityStatus = A
   };
 }
 
+function sanitizeUniversalFeedbackForClient(uf) {
+  if (!uf || typeof uf !== "object") return null;
+  return {
+    assessment: uf.assessment
+      ? {
+          status: uf.assessment.status || null,
+          answerCorrect: Boolean(uf.assessment.answerCorrect),
+          reasoningValid:
+            typeof uf.assessment.reasoningValid === "boolean"
+              ? uf.assessment.reasoningValid
+              : null,
+        }
+      : {},
+    response: uf.response
+      ? {
+          assessmentStatement: uf.response.assessmentStatement || null,
+          acknowledgement: uf.response.acknowledgement || null,
+          explanation: uf.response.explanation || null,
+          correction: uf.response.correction || null,
+          workedExample: Array.isArray(uf.response.workedExample)
+            ? uf.response.workedExample.map(String)
+            : [],
+          reminder: uf.response.reminder || null,
+        }
+      : {},
+  };
+}
+
+function buildAuthoritativeFeedbackDto({
+  submissionId = null,
+  authorityStatus = AUTHORITY_STATUS.SERVER_VERIFIED,
+  evalResult = null,
+  diagResult = null,
+  repairPlan = null,
+} = {}) {
+  const isCorrect = Boolean(evalResult?.isCorrect);
+  const isSupported = evalResult?.evaluationState !== "unsupported_evaluation";
+  const diagState = diagResult?.state || null;
+
+  let diagStatus = "insufficient_evidence";
+  if (!isSupported) {
+    diagStatus = "unsupported";
+  } else if (isCorrect) {
+    diagStatus = "correct";
+  } else if (diagState === "DIAGNOSED") {
+    diagStatus = "confirmed";
+  } else if (diagState === "PROBABLE") {
+    diagStatus = "probable";
+  }
+
+  const uf = sanitizeUniversalFeedbackForClient(
+    diagResult?.response?.universalFeedback || diagResult?.universalFeedback || null
+  );
+
+  const whatWasCorrect = Array.isArray(diagResult?.response?.whatYouDidRight)
+    ? diagResult.response.whatYouDidRight.map(String)
+    : Array.isArray(evalResult?.sequenceAnalysis?.previousCorrectActions)
+    ? evalResult.sequenceAnalysis.previousCorrectActions.map(String)
+    : [];
+
+  const whatFailed = [];
+  if (evalResult?.sequenceAnalysis?.violatedRequirement) {
+    whatFailed.push(String(evalResult.sequenceAnalysis.violatedRequirement));
+  } else if (Array.isArray(evalResult?.requirementsViolated) && evalResult.requirementsViolated.length > 0) {
+    whatFailed.push(...evalResult.requirementsViolated.map(String));
+  }
+
+  const whyItFailed = [];
+  if (diagResult?.response?.whyYourThinkingBroke) {
+    whyItFailed.push(String(diagResult.response.whyYourThinkingBroke));
+  } else if (diagResult?.diagnosis?.explanation) {
+    whyItFailed.push(String(diagResult.diagnosis.explanation));
+  } else if (evalResult?.sequenceAnalysis?.explanation) {
+    whyItFailed.push(String(evalResult.sequenceAnalysis.explanation));
+  }
+
+  const diagnosedSkillId =
+    diagResult?.diagnosedSkillId ||
+    diagResult?.skill?.id ||
+    diagResult?.diagnosis?.smallestSkill ||
+    null;
+
+  const correctionSteps = Array.isArray(uf?.response?.workedExample) && uf.response.workedExample.length > 0
+    ? uf.response.workedExample
+    : Array.isArray(diagResult?.repair?.steps)
+    ? diagResult.repair.steps.map(String)
+    : Array.isArray(repairPlan?.steps)
+    ? repairPlan.steps.map(String)
+    : [];
+
+  const repairSkillId =
+    repairPlan?.skillId ||
+    diagResult?.repair?.skillId ||
+    diagnosedSkillId ||
+    null;
+
+  return {
+    submissionId: submissionId || evalResult?.submissionId || null,
+    authorityStatus:
+      authorityStatus === AUTHORITY_STATUS.INCONCLUSIVE
+        ? "inconclusive"
+        : "authoritative",
+    evaluationState: evalResult?.evaluationState || (isSupported ? "evaluated" : "unsupported"),
+    isCorrect,
+    diagnosis: {
+      status: diagStatus,
+      diagnosedSkillId,
+      skill: diagResult?.skill ? { id: diagResult.skill.id, name: diagResult.skill.name } : null,
+      error: !isCorrect && isSupported
+        ? {
+            type: diagResult?.diagnosis?.category || null,
+            location: Number.isInteger(evalResult?.firstInvalidActionIndex) && evalResult.firstInvalidActionIndex >= 0
+              ? { type: "step", index: evalResult.firstInvalidActionIndex + 1 }
+              : null,
+            whatWasCorrect,
+            whatFailed,
+            whyItFailed,
+          }
+        : null,
+    },
+    feedback: {
+      message:
+        uf?.response?.assessmentStatement ||
+        diagResult?.response?.whatYouDid ||
+        (isCorrect
+          ? "Your answer is correct."
+          : isSupported
+          ? "Review the diagnosed step and correction."
+          : "This response format cannot be automatically evaluated offline."),
+      explanation:
+        uf?.response?.explanation ||
+        whyItFailed[0] ||
+        null,
+      correction: correctionSteps,
+      reminder:
+        uf?.response?.reminder ||
+        diagResult?.repair?.ruleToRemember ||
+        repairPlan?.rule ||
+        null,
+      nextAction: isCorrect ? "continue" : repairSkillId ? "repair" : "practice",
+      universalFeedback: uf,
+    },
+    repair:
+      !isCorrect && repairSkillId
+        ? {
+            repairSkillId,
+            interventionType: repairPlan?.interventionType || "targeted-practice",
+            ruleToRemember: diagResult?.repair?.ruleToRemember || repairPlan?.rule || null,
+            explanation: diagResult?.repair?.explanation || repairPlan?.whatWentWrong || null,
+            steps: correctionSteps,
+          }
+        : null,
+  };
+}
+
 module.exports = {
   sanitizeClientEvaluationRequest,
   sanitizeEvaluationResultForClient,
   sanitizeLearningDiagnosisForClient,
+  sanitizeUniversalFeedbackForClient,
+  buildAuthoritativeFeedbackDto,
 };

@@ -45,8 +45,16 @@ export function evaluateOfflineProvisional({
     };
   }
 
-  // Complex open-ended or multi-step diagnostic prompts defer authoritative evaluation online
-  if (question?.subjective === true || (!question?.ans && !question?.answer && !question?.expectedSequence)) {
+  const expected =
+    question?.ans ??
+    question?.answer ??
+    question?.correctAnswer ??
+    question?.a ??
+    (Array.isArray(question?.expected) ? question.expected[0] : "") ??
+    "";
+  const hasExpectedSequence =
+    Array.isArray(question?.expectedSequence) && question.expectedSequence.length > 0;
+  if (question?.subjective === true || (!expected && !hasExpectedSequence)) {
     return {
       submissionId,
       authority_status: AUTHORITY_STATUS.PROVISIONAL_CLIENT,
@@ -57,8 +65,29 @@ export function evaluateOfflineProvisional({
     };
   }
 
-  const expected = question?.ans ?? question?.answer ?? question?.correctAnswer ?? "";
   const normAns = normalizeBasic(ans);
+
+  if (Array.isArray(question?.expectedSequence) && question.expectedSequence.length > 0) {
+    const seqParts = ans
+      .split(/->|,|;|\r?\n/)
+      .map((s) => normalizeBasic(s))
+      .filter(Boolean);
+    const expectedSeq = question.expectedSequence.map((s) => normalizeBasic(s));
+    const seqMatch =
+      seqParts.length === expectedSeq.length &&
+      expectedSeq.every((item, idx) => seqParts[idx] === item);
+    return {
+      submissionId,
+      authority_status: AUTHORITY_STATUS.PROVISIONAL_CLIENT,
+      isCorrect: seqMatch,
+      evaluationState: seqMatch
+        ? OFFLINE_EVALUATION_STATES.CORRECT
+        : OFFLINE_EVALUATION_STATES.INCORRECT,
+      needsOnlineEvaluation: hasWork,
+      evidenceSufficient: !hasWork,
+    };
+  }
+
   const expectedList = Array.isArray(expected) ? expected : [expected];
   const exactMatch = expectedList.some((e) => normalizeBasic(e) === normAns && normAns.length > 0);
 

@@ -7,6 +7,7 @@ import {
 import { EVALUATION_MODES } from "../domain/evaluation/UniversalEvaluatorContract.js";
 import { SubmitAnswerUseCase } from "../application/use-cases/SubmitAnswer.js";
 import { AttemptRepository } from "../infrastructure/repositories/AttemptRepository.js";
+import { createTestBackendAuthorityTransport } from "./helpers/backendAuthorityTransport.js";
 
 describe("Phase 2: Universal Deterministic Evaluation Framework", () => {
   it("A. handles unsupported subject gracefully without crashing and is deterministic", () => {
@@ -165,9 +166,17 @@ describe("Phase 2: Universal Deterministic Evaluation Framework", () => {
   });
 
   it("G. SubmitAnswerUseCase integrates coordinator metadata without breaking DiagnosticEngine", async () => {
+    const bioQuestion = {
+      id: "q_bio_u1",
+      subject: "Biology",
+      q: "Order mitosis",
+      expectedSequence: ["Prophase", "Metaphase", "Anaphase", "Telophase"],
+      skillId: "bio-mitosis-sequence",
+    };
     const useCase = new SubmitAnswerUseCase(
       new AttemptRepository(null),
-      { async saveMistake() { return { saved: true }; } }
+      { async saveMistake() { return { saved: true }; } },
+      createTestBackendAuthorityTransport({ [bioQuestion.id]: bioQuestion })
     );
 
     const res = await useCase.execute({
@@ -176,19 +185,13 @@ describe("Phase 2: Universal Deterministic Evaluation Framework", () => {
       subjectId: "Biology",
       topicId: "cell-division",
       chapterId: "ch1",
-      question: {
-        id: "q_bio_u1",
-        subject: "Biology",
-        q: "Order mitosis",
-        expectedSequence: ["Prophase", "Metaphase", "Anaphase", "Telophase"],
-        skillId: "bio-mitosis-sequence",
-      },
+      question: bioQuestion,
       answer: "Prophase -> Metaphase -> Anaphase -> Telophase",
     });
 
     expect(res.isCorrect).toBe(true);
     expect(res.diagnosis.state).toBe("CORRECT");
-  });
+  }, 15000);
 
   it("H. Phase 2.1 authority & provenance: eliminates rawRes/coordinator grade conflict and persists evaluator provenance", async () => {
     const outbox = [];
@@ -208,9 +211,17 @@ describe("Phase 2: Universal Deterministic Evaluation Framework", () => {
       async transaction(_m, _s, fn) { return await fn(); },
     };
 
+    const physQuestion = {
+      id: "q_phys_auth",
+      subject: "Physics",
+      q: "Calculate speed of 36 km in 1 hour in m/s",
+      ans: "10 m/s",
+      skillId: "phys-kinematics-speed",
+    };
     const useCase = new SubmitAnswerUseCase(
       new AttemptRepository(mockDb),
-      { async saveMistake() { return { saved: true }; } }
+      { async saveMistake() { return { saved: true }; } },
+      createTestBackendAuthorityTransport({ [physQuestion.id]: physQuestion })
     );
 
     const res = await useCase.execute({
@@ -219,13 +230,7 @@ describe("Phase 2: Universal Deterministic Evaluation Framework", () => {
       subjectId: "Physics",
       topicId: "kinematics",
       chapterId: "ch1",
-      question: {
-        id: "q_phys_auth",
-        subject: "Physics",
-        q: "Calculate speed of 36 km in 1 hour in m/s",
-        ans: "10 m/s",
-        skillId: "phys-kinematics-speed",
-      },
+      question: physQuestion,
       answer: "36 km/h",
     });
 

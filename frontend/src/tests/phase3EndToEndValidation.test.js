@@ -3,8 +3,9 @@ import { SubmitAnswerUseCase } from "../application/use-cases/SubmitAnswer.js";
 import { VerifyRepairUseCase } from "../application/use-cases/VerifyRepair.js";
 import { AttemptRepository } from "../infrastructure/repositories/AttemptRepository.js";
 import { LEARNING_DIAGNOSIS_STATES } from "../domain/contracts/LearningDiagnosisContract.js";
+import { createTestBackendAuthorityTransport } from "./helpers/backendAuthorityTransport.js";
 
-function createOfflineTestHarness() {
+function createOfflineTestHarness(authorityTransport = null) {
   const attempts = [];
   const evidence = [];
   const mistakes = [];
@@ -83,7 +84,7 @@ function createOfflineTestHarness() {
   };
 
   const attemptRepo = new AttemptRepository(mockDb);
-  const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepoMock);
+  const submitUseCase = new SubmitAnswerUseCase(attemptRepo, mistakeRepoMock, authorityTransport);
   const verifyUseCase = new VerifyRepairUseCase(mistakeRepoMock);
 
   return { attempts, evidence, mistakes, outbox, attemptRepo, submitUseCase, verifyUseCase };
@@ -229,7 +230,12 @@ describe("Phase 3.9: Complete Offline 5-Subject End-to-End Validation", () => {
 
   for (const j of journeys) {
     it(`completes full offline diagnostic-repair-retest lifecycle for ${j.name}`, async () => {
-      const h = createOfflineTestHarness();
+      const h = createOfflineTestHarness(
+        createTestBackendAuthorityTransport({
+          [j.question.id]: j.question,
+          [j.retestQuestion.id]: j.retestQuestion,
+        })
+      );
 
       // 1. Learner submits incorrect work
       const subRes = await h.submitUseCase.execute({

@@ -14,7 +14,11 @@ const {
   extractClientObservations,
 } = require("../contracts/authorityContract");
 const backendIntelligence = require("../intelligence");
-const { sanitizeEvaluationResultForClient } = require("../contracts/safeDtoSanitizer");
+const {
+  sanitizeEvaluationResultForClient,
+  sanitizeLearningDiagnosisForClient,
+  buildAuthoritativeFeedbackDto,
+} = require("../contracts/safeDtoSanitizer");
 const { resolveAuthoritativeQuestion } = require("./curriculumProtectionService");
 
 function normalizeAnswerText(s) {
@@ -195,6 +199,8 @@ async function evaluateAuthoritativeAttempt({
   let serverGrade = "inconclusive";
   let authorityStatus = AUTHORITY_STATUS.INCONCLUSIVE;
   let safeEvaluation = null;
+  let safeDiagnosis = null;
+  let feedbackDto = null;
 
   if (question) {
     const evalResult = await backendIntelligence.evaluateSubmission({
@@ -226,6 +232,67 @@ async function evaluateAuthoritativeAttempt({
     authorityStatus = clientDisagrees
       ? AUTHORITY_STATUS.SERVER_OVERRIDDEN
       : AUTHORITY_STATUS.SERVER_VERIFIED;
+
+    let diagResult = null;
+    let repairPlan = null;
+    try {
+      diagResult = await backendIntelligence.diagnoseSubmission({
+        submission: {
+          submissionId,
+          answer: userAnswer,
+          work: userWork,
+          studentAnswer: userAnswer,
+          userWork,
+          subjectId: parsed.sid || question.subject || "general",
+          topicId: parsed.topic || question.topic || null,
+        },
+        question: {
+          ...question,
+          subject: question.subject || parsed.sid || "general",
+        },
+        evaluation: evalResult,
+      });
+
+      if (!serverIsCorrect && diagResult) {
+        try {
+          repairPlan = await backendIntelligence.createRepairPlan({
+            question,
+            diagnosis: diagResult,
+            studentAnswer: userAnswer,
+            subject: parsed.sid || question.subject || "general",
+            chapter: parsed.cid || null,
+            topic: parsed.topic || question.topic || null,
+          });
+        } catch {
+          repairPlan = null;
+        }
+      }
+    } catch {
+      diagResult = null;
+    }
+
+    safeDiagnosis = diagResult
+      ? sanitizeLearningDiagnosisForClient(diagResult, authorityStatus)
+      : null;
+    feedbackDto = buildAuthoritativeFeedbackDto({
+      submissionId,
+      authorityStatus,
+      evalResult,
+      diagResult,
+      repairPlan,
+    });
+  } else {
+    feedbackDto = buildAuthoritativeFeedbackDto({
+      submissionId,
+      authorityStatus: AUTHORITY_STATUS.INCONCLUSIVE,
+      evalResult: {
+        submissionId,
+        isCorrect: false,
+        evaluationState: "unsupported_evaluation",
+      },
+      diagResult: null,
+      repairPlan: null,
+    });
   }
 
   let persistenceStatus = "INSERTED";
@@ -271,6 +338,9 @@ async function evaluateAuthoritativeAttempt({
         overridden:
           typeof clientObs.client_is_correct === "boolean" &&
           clientObs.client_is_correct !== Boolean(existing.is_correct),
+        evaluation: safeEvaluation,
+        diagnosis: safeDiagnosis,
+        feedbackDto,
         version_stamp: versionStamp,
       };
     }
@@ -316,6 +386,8 @@ async function evaluateAuthoritativeAttempt({
     curriculum_version: resolvedAuth.curriculum_version,
     version_mismatch: resolvedAuth.version_mismatch,
     evaluation: safeEvaluation,
+    diagnosis: safeDiagnosis,
+    feedbackDto,
     version_stamp: versionStamp,
   };
 }
