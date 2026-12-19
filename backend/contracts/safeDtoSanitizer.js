@@ -183,6 +183,7 @@ function buildAuthoritativeFeedbackDto({
   minimalIntervention = null,
   multiErrorPlan = null,
   historyContext = null,
+  instructionalSolution = null,
 } = {}) {
   const isCorrect = Boolean(evalResult?.isCorrect);
   const isSupported = evalResult?.evaluationState !== "unsupported_evaluation";
@@ -254,7 +255,20 @@ function buildAuthoritativeFeedbackDto({
         ? "inconclusive"
         : "authoritative",
     evaluationState: evalResult?.evaluationState || (isSupported ? "evaluated" : "unsupported"),
+    finalAnswerStatus: evalResult?.finalAnswerStatus || (isCorrect ? "correct" : "incorrect"),
+    workingStatus: evalResult?.workingStatus || "unevaluated",
+    overallResult: evalResult?.overallResult || (isCorrect ? "correct" : "incorrect"),
+    requirementResults: Array.isArray(evalResult?.requirementResults)
+      ? evalResult.requirementResults.map((r) => ({
+          requirementId: String(r.requirementId || ""),
+          status: String(r.status || "uncertain"),
+        }))
+      : [],
+    contentFormat: instructionalSolution?.contentFormat || "general",
     isCorrect,
+    missingRequirements: Array.isArray(evalResult?.missingRequirements)
+      ? evalResult.missingRequirements.map(String)
+      : [],
     diagnosis: {
       status: diagStatus,
       diagnosedSkillId,
@@ -315,6 +329,25 @@ function buildAuthoritativeFeedbackDto({
             state: historyContext.historyState,
             isRecurringPattern: Boolean(historyContext.isRecurringPattern),
             contextNote: historyContext.contextNote || null,
+          }
+        : null,
+      instructionalSolution: instructionalSolution
+        ? {
+            contentFormat: instructionalSolution.contentFormat,
+            completenessStatus: instructionalSolution.completenessStatus,
+            approach: instructionalSolution.approach || null,
+            steps: Array.isArray(instructionalSolution.steps)
+              ? instructionalSolution.steps.map(String)
+              : [],
+            formulas: Array.isArray(instructionalSolution.formulas)
+              ? instructionalSolution.formulas.map(String)
+              : [],
+            units: instructionalSolution.units || null,
+            terminology: Array.isArray(instructionalSolution.terminology)
+              ? instructionalSolution.terminology.map(String)
+              : [],
+            finalResult: instructionalSolution.finalResult || null,
+            limitationNote: instructionalSolution.limitationNote || null,
           }
         : null,
       universalFeedback: uf,

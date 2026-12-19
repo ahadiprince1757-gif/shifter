@@ -53,12 +53,37 @@ export class ChemistryEvaluatorAdapter {
     }
 
     const finalCorrect = Boolean(raw.isCorrect) && unitOk;
-    if (finalCorrect) requirementsSatisfied.push("final_answer");
-    else requirementsViolated.push("final_answer");
+    if (raw.isCorrect) {
+      requirementsSatisfied.push("final_answer");
+    } else {
+      requirementsViolated.push("final_answer");
+    }
+
+    const finalAnswerStatus = raw.isCorrect
+      ? "correct"
+      : !String(originalAnswer || "").trim()
+      ? "missing"
+      : "incorrect";
+    const workingStatus = !(originalWork && originalWork.trim())
+      ? "absent"
+      : stepEval.isWorkCorrect === true
+      ? "valid"
+      : stepEval.isWorkCorrect === false
+      ? "invalid"
+      : "unevaluated";
 
     return {
       isCorrect: finalCorrect,
       grade: finalCorrect ? GRADE_STATUS.CORRECT : GRADE_STATUS.INCORRECT,
+      finalAnswerStatus,
+      workingStatus,
+      overallResult: finalCorrect
+        ? "correct"
+        : raw.isCorrect && !unitOk
+        ? "partially_correct"
+        : raw.grade === GRADE_STATUS.BLANK
+        ? "incomplete"
+        : "incorrect",
       studentAnswer: originalAnswer,
       userWork: originalWork,
       correctAnswer: raw.correctAnswer || expected,

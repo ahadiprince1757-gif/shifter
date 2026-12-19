@@ -49,7 +49,84 @@ export function createEvaluationResult({
   actionEvaluations = [],
   firstInvalidActionIndex = -1,
   sequenceAnalysis = null,
+  finalAnswerStatus = null,
+  workingStatus = null,
+  requirementResults = null,
+  overallResult = null,
 }) {
+  const normEvalState = String(
+    evaluationState ||
+      (grade === GRADE_STATUS.BLANK
+        ? "INCOMPLETE"
+        : grade === GRADE_STATUS.UNGRADABLE
+        ? "INCONCLUSIVE"
+        : grade === GRADE_STATUS.PARTIAL
+        ? "PARTIALLY_CORRECT"
+        : isCorrect
+        ? "CORRECT"
+        : "INCORRECT")
+  );
+  const lowerState = normEvalState.toLowerCase();
+  const hasAnswerText = Boolean(String(studentAnswer || "").trim());
+  const hasWorkText = Boolean(String(userWork || "").trim());
+
+  const derivedFinalAnswerStatus =
+    finalAnswerStatus ||
+    (lowerState === "unsupported_evaluation"
+      ? "unsupported"
+      : !hasAnswerText || grade === GRADE_STATUS.BLANK
+      ? "missing"
+      : grade === GRADE_STATUS.UNGRADABLE || lowerState === "insufficient_evidence"
+      ? "unevaluated"
+      : isCorrect
+      ? "correct"
+      : "incorrect");
+
+  const derivedWorkingStatus =
+    workingStatus ||
+    (lowerState === "unsupported_evaluation"
+      ? "unsupported"
+      : !hasWorkText
+      ? "absent"
+      : isWorkCorrect === true
+      ? "valid"
+      : isWorkCorrect === false
+      ? "invalid"
+      : "unevaluated");
+
+  const reqEvalList = Array.isArray(requirementsEvaluated) ? [...requirementsEvaluated] : [];
+  const reqSatList = Array.isArray(requirementsSatisfied) ? [...requirementsSatisfied] : [];
+  const reqViolList = Array.isArray(requirementsViolated) ? [...requirementsViolated] : [];
+  const reqMissList = Array.isArray(missingRequirements) ? missingRequirements.map(String) : [];
+
+  const derivedRequirementResults = Array.isArray(requirementResults)
+    ? requirementResults
+    : reqEvalList.map((reqId) => ({
+        requirementId: reqId,
+        status: reqSatList.includes(reqId)
+          ? "satisfied"
+          : reqMissList.includes(reqId)
+          ? "missing"
+          : reqViolList.includes(reqId)
+          ? "violated"
+          : lowerState === "unsupported_evaluation"
+          ? "unsupported"
+          : "uncertain",
+      }));
+
+  const derivedOverallResult =
+    overallResult ||
+    (lowerState === "unsupported_evaluation"
+      ? "unsupported"
+      : grade === GRADE_STATUS.BLANK || lowerState === "incomplete"
+      ? "incomplete"
+      : grade === GRADE_STATUS.UNGRADABLE || lowerState === "insufficient_evidence"
+      ? "inconclusive"
+      : grade === GRADE_STATUS.PARTIAL || lowerState === "partially_correct"
+      ? "partially_correct"
+      : isCorrect
+      ? "correct"
+      : "incorrect");
   return {
     isCorrect: Boolean(isCorrect),
     grade: Object.values(GRADE_STATUS).includes(grade) ? grade : (isCorrect ? GRADE_STATUS.CORRECT : GRADE_STATUS.INCORRECT),
@@ -97,7 +174,11 @@ export function createEvaluationResult({
     evaluatorId: evaluatorId || null,
     evaluatorVersion: evaluatorVersion || null,
     evaluationMode: evaluationMode || "retrospective",
-    requirementsEvaluated: Array.isArray(requirementsEvaluated) ? [...requirementsEvaluated] : [],
+    finalAnswerStatus: derivedFinalAnswerStatus,
+    workingStatus: derivedWorkingStatus,
+    requirementResults: derivedRequirementResults,
+    overallResult: derivedOverallResult,
+    requirementsEvaluated: reqEvalList,
     requirementsSatisfied: Array.isArray(requirementsSatisfied) ? [...requirementsSatisfied] : [],
     requirementsViolated: Array.isArray(requirementsViolated) ? [...requirementsViolated] : [],
     actionEvaluations: Array.isArray(actionEvaluations) ? [...actionEvaluations] : [],

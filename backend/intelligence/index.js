@@ -38,9 +38,10 @@ async function loadModules() {
       import(toUrl("diagnostics/response/multiErrorEngine.js")),
       import(toUrl("diagnostics/response/learnerHistoryContext.js")),
       import(toUrl("diagnostics/response/communicationTemplates.js")),
+      import(toUrl("diagnostics/response/instructionalSolutionBuilder.js")),
       import(toUrl("utils/repairInterventionSelector.js")),
       import(toUrl("domain/contracts/RepairVerificationContract.js")),
-    ]).then(([diagMod, evalMod, evMod, respMod, undMod, minIntMod, multiMod, histMod, commMod, repairMod, verMod]) => ({
+    ]).then(([diagMod, evalMod, evMod, respMod, undMod, minIntMod, multiMod, histMod, commMod, solMod, repairMod, verMod]) => ({
       DiagnosticEngine: diagMod.DiagnosticEngine,
       canonicalEngine: new diagMod.DiagnosticEngine(),
       universalEvaluationCoordinator: evalMod.universalEvaluationCoordinator,
@@ -55,6 +56,8 @@ async function loadModules() {
       selectControlledAssessmentStatement: commMod.selectControlledAssessmentStatement,
       selectControlledVariant: commMod.selectControlledVariant,
       APPROVED_TEMPLATE_FAMILIES: commMod.APPROVED_TEMPLATE_FAMILIES,
+      buildInstructionalSolution: solMod.buildInstructionalSolution,
+      CONTENT_FORMATS: solMod.CONTENT_FORMATS,
       createRepairPlan: repairMod.createRepairPlan,
       createRepairVerification: verMod.createRepairVerification,
     }));
@@ -159,6 +162,7 @@ async function buildUnderstandingAndMinimalIntervention({
     planMinimalIntervention,
     prioritizeAndSequenceRepairs,
     analyzeLearnerHistory,
+    buildInstructionalSolution,
   } = await loadModules();
   const understanding = buildUnderstandingProfile({
     diagnosis,
@@ -205,7 +209,20 @@ async function buildUnderstandingAndMinimalIntervention({
     isCorrect: Boolean(evaluation?.isCorrect),
     historyRecords,
   });
-  return { understanding, minimalIntervention, multiErrorPlan, historyContext };
+  const instructionalSolution = buildInstructionalSolution({
+    subject: question?.subject || diagnosis?.subject || "",
+    question,
+    evaluation,
+    diagnosis,
+    repairPlan,
+  });
+  return {
+    understanding,
+    minimalIntervention,
+    multiErrorPlan,
+    historyContext,
+    instructionalSolution,
+  };
 }
 
 module.exports = {

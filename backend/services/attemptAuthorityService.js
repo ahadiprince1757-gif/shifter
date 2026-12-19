@@ -14,11 +14,8 @@ const {
   extractClientObservations,
 } = require("../contracts/authorityContract");
 const backendIntelligence = require("../intelligence");
-const {
-  sanitizeEvaluationResultForClient,
-  sanitizeLearningDiagnosisForClient,
-  buildAuthoritativeFeedbackDto,
-} = require("../contracts/safeDtoSanitizer");
+const { sanitizeEvaluationResultForClient, sanitizeLearningDiagnosisForClient, buildAuthoritativeFeedbackDto } = require("../contracts/safeDtoSanitizer");
+const { validateZeroContradiction } = require("../intelligence/zeroContradictionGate");
 const { resolveAuthoritativeQuestion } = require("./curriculumProtectionService");
 
 function normalizeAnswerText(s) {
@@ -201,6 +198,8 @@ async function evaluateAuthoritativeAttempt({
   let safeEvaluation = null;
   let safeDiagnosis = null;
   let feedbackDto = null;
+  let rawEvalResult = null;
+  let rawDiagResult = null;
 
   if (question) {
     const evalResult = await backendIntelligence.evaluateSubmission({
@@ -218,6 +217,7 @@ async function evaluateAuthoritativeAttempt({
       // Server enforces authoritative evaluator version; client cannot downgrade it
       evaluatorVersion: "1.0.0",
     });
+    rawEvalResult = evalResult;
 
     serverIsCorrect = Boolean(evalResult?.isCorrect);
     serverGrade = evalResult?.grade || (serverIsCorrect ? "correct" : "incorrect");
@@ -291,6 +291,7 @@ async function evaluateAuthoritativeAttempt({
     let minimalIntervention = null;
     let multiErrorPlan = null;
     let historyContext = null;
+    let instructionalSolution = null;
     try {
       const planOut = await backendIntelligence.buildUnderstandingAndMinimalIntervention({
         diagnosis: diagResult,
@@ -311,13 +312,16 @@ async function evaluateAuthoritativeAttempt({
       minimalIntervention = planOut.minimalIntervention;
       multiErrorPlan = planOut.multiErrorPlan;
       historyContext = planOut.historyContext;
+      instructionalSolution = planOut.instructionalSolution;
     } catch {
       understanding = null;
       minimalIntervention = null;
       multiErrorPlan = null;
       historyContext = null;
+      instructionalSolution = null;
     }
 
+    rawDiagResult = diagResult;
     safeDiagnosis = diagResult
       ? sanitizeLearningDiagnosisForClient(diagResult, authorityStatus)
       : null;
@@ -331,7 +335,15 @@ async function evaluateAuthoritativeAttempt({
       minimalIntervention,
       multiErrorPlan,
       historyContext,
+      instructionalSolution,
     });
+    const gate = validateZeroContradiction({
+      submissionId,
+      evalResult: rawEvalResult,
+      diagResult: rawDiagResult,
+      feedbackDto,
+    });
+    feedbackDto = gate.feedbackDto;
   } else {
     feedbackDto = buildAuthoritativeFeedbackDto({
       submissionId,
@@ -355,6 +367,17 @@ async function evaluateAuthoritativeAttempt({
         fullConceptReteaching: false,
         retestRequired: false,
         certainty: "unsupported",
+      },
+      instructionalSolution: {
+        contentFormat: "general",
+        completenessStatus: "unavailable",
+        approach: null,
+        steps: [],
+        formulas: [],
+        units: null,
+        terminology: [],
+        finalResult: null,
+        limitationNote: "Verified worked solution steps are not available for this item.",
       },
     });
   }
