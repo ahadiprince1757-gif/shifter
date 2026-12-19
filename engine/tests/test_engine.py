@@ -129,6 +129,40 @@ def test_verifier_edge_cases():
     assert RepairVerifier.verify("20 km/h", "20 mph", "CODE").is_repaired is False
 
 
+def test_counter_example_uses_student_numbers():
+    """Validates that counter-examples ground the contradiction in the learner's own numbers."""
+    result = TixarEngine.diagnose(
+        student_answer="360 km/h",
+        question_text="A car travels 120 km in 3 hours. What is its average speed?",
+        expected_answer="40 km/h",
+        user_work="120 * 3 = 360",
+        subject="mathematics",
+        topic="average speed",
+    )
+    counter = result["repair"].get("counterExample") or ""
+    assert "120" in counter and "3" in counter and "360" in counter
+
+
+def test_minimal_intervention_unit_alignment():
+    """Validates minimal intervention when calculation is right but unit is mismatched."""
+    from ..core.errors import ClassifiedError, ErrorCategory
+    from ..core.skills import SkillNode
+    from ..repair.planner import RepairPlanner
+
+    err = ClassifiedError(
+        code="UNIT_MISMATCH",
+        category=ErrorCategory.UNIT_MISMATCH,
+        is_conceptual=False,
+        description="Numerical value is correct, but expected unit km/h.",
+        observed_action="40 m/s",
+        expected_action="40 km/h",
+    )
+    skill = SkillNode(id="math-rate", name="Average Speed", subject="mathematics", domain="rates")
+    pkg = RepairPlanner.plan(err, None, skill, "40 km/h", "40 m/s")
+    assert pkg.strategy_name == "unit_alignment"
+    assert "numerical computation is completely correct" in pkg.affirmation.lower()
+
+
 if __name__ == "__main__":
     print("Running Tixar Diagnostic Engine unit tests...")
     test_speed_rate_operation_inversion()
@@ -141,4 +175,8 @@ if __name__ == "__main__":
     print("✓ Blank Submission test passed.")
     test_verifier_edge_cases()
     print("✓ Exhaustive Verifier Edge Cases test passed (blank, abc, 12, -12, 12.5, 1/2, 20 km/h).")
+    test_counter_example_uses_student_numbers()
+    print("✓ Counter-Example Grounding test passed.")
+    test_minimal_intervention_unit_alignment()
+    print("✓ Minimal Intervention Unit Alignment test passed.")
     print("\nAll Tixar Intelligence Engine tests passed harmoniously!")

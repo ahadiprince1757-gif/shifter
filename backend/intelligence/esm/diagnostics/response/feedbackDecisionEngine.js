@@ -12,6 +12,8 @@ import {
   LEARNING_DIAGNOSIS_STATES,
   DIAGNOSIS_CATEGORIES,
 } from "../../domain/contracts/LearningDiagnosisContract.js";
+import { buildCounterExampleAndContrast } from "./counterExampleGenerator.js";
+import { selectControlledAssessmentStatement } from "./communicationTemplates.js";
 
 function cleanSentence(text) {
   const s = String(text || "").trim();
@@ -75,9 +77,29 @@ export function decideUniversalFeedback({
     ? seqAnalysis.previousCorrectActions.map((a) => `Valid step ${a.sequenceNumber}: ${a.inputEvidence}`)
     : [];
 
+  const { counterExample, demonstratedUnderstanding } =
+    state === LEARNING_DIAGNOSIS_STATES.CORRECT ||
+    state === LEARNING_DIAGNOSIS_STATES.INCONCLUSIVE ||
+    state === LEARNING_DIAGNOSIS_STATES.PROBABLE
+      ? { counterExample: null, demonstratedUnderstanding: [] }
+      : buildCounterExampleAndContrast({
+          diagnosis,
+          evidence,
+          evaluation,
+          question,
+          studentAnswer: studentAns,
+          userWork: working,
+          expectedAnswer: expected,
+        });
+
   const verifiedMeanings = (evidence?.verified || []).map((v) => cleanSentence(v.meaning)).filter(Boolean);
   const correctElements = Array.from(
-    new Set([...validSteps.map((s) => `Valid step: ${s}`), ...seqCorrect, ...verifiedMeanings])
+    new Set([
+      ...validSteps.map((s) => `Valid step: ${s}`),
+      ...seqCorrect,
+      ...verifiedMeanings,
+      ...demonstratedUnderstanding,
+    ])
   );
   const incorrectElements = invalidStep
     ? [invalidStep.raw]
@@ -104,7 +126,11 @@ export function decideUniversalFeedback({
   // ── 1. CORRECT ANSWER (and reasoning not invalid) ─────────────────────────
   if (state === LEARNING_DIAGNOSIS_STATES.CORRECT) {
     const whyText = cleanSentence(question?.why);
-    const assessmentStatement = "That's correct!";
+    const assessmentStatement =
+      selectControlledAssessmentStatement({
+        status: "CORRECT",
+        seed: `${evidence?.submissionId || ""}:${studentAns}`,
+      }) || "That's correct!";
     const explanation = !simple && whyText ? whyText : null;
     const workedExample = !simple && candidateSteps.length > 1 ? candidateSteps : null;
 
@@ -248,6 +274,8 @@ export function decideUniversalFeedback({
         correction: expected ? `Expected answer: ${expected}` : null,
         reminder: null,
         workedExample: null,
+        counterExample,
+        demonstratedUnderstanding,
       },
       correctAnswer: expected || null,
     };
@@ -309,6 +337,7 @@ export function decideUniversalFeedback({
   const cat = diagnosis?.category;
   const specificError = diagnosis?.brokenAt || "diagnosed_error";
   const primaryExplanation =
+    counterExample?.contrastStatement ||
     cleanSentence(seqAnalysis?.explanation) ||
     cleanSentence(invalidStep?.explanation) ||
     cleanSentence(repair?.explanation) ||
@@ -316,16 +345,23 @@ export function decideUniversalFeedback({
     cleanSentence(diagnosis?.reason?.observed) ||
     (expected ? `Your response differs from ${expected}.` : "Review the step where your method changed.");
 
-  let assessmentStatement = "There's an error in your solution.";
-  if (cat === DIAGNOSIS_CATEGORIES.INCOMPLETE_ANSWER) {
-    assessmentStatement = "You're on the right track, but your answer is incomplete.";
-  } else if (seqAnalysis?.firstErrorIndex >= 0 && seqAnalysis.previousCorrectActions?.length > 0) {
-    assessmentStatement = `Your first ${seqAnalysis.previousCorrectActions.length} step${seqAnalysis.previousCorrectActions.length > 1 ? "s are" : " is"} valid, but step ${seqAnalysis.sequencePosition} has an error.`;
-  } else if (cat === DIAGNOSIS_CATEGORIES.PROCEDURAL_ERROR && validSteps.length > 0) {
-    assessmentStatement = "Your initial setup is good, but a step went wrong.";
-  } else if (cat === DIAGNOSIS_CATEGORIES.MISCONCEPTION) {
-    assessmentStatement = "Let's fix a key concept here.";
-  }
+  const hasFormulaDemonstrated = demonstratedUnderstanding.some((u) =>
+    /formula/i.test(String(u))
+  );
+  const isArithmeticError = /arithmetic|calculation/i.test(
+    `${specificError} ${cat}`
+  );
+  const assessmentStatement =
+    selectControlledAssessmentStatement({
+      status: "DIAGNOSED",
+      category: cat,
+      hasValidSteps:
+        (seqAnalysis?.firstErrorIndex >= 0 && seqAnalysis.previousCorrectActions?.length > 0) ||
+        validSteps.length > 0,
+      hasFormulaDemonstrated,
+      isArithmeticError,
+      seed: `${evidence?.submissionId || ""}:${specificError}:${studentAns}`,
+    }) || "There's an error in your solution.";
 
   const reminder = dedupeRuleAgainstExplanation(ruleCandidate, primaryExplanation);
   const correction =
@@ -360,8 +396,10 @@ export function decideUniversalFeedback({
       acknowledgement: correctElements[0] || null,
       explanation: primaryExplanation,
       correction,
-      reminder,
+      reminder: counterExample?.rule || reminder,
       workedExample: candidateSteps.length > 1 ? candidateSteps : null,
+      counterExample,
+      demonstratedUnderstanding,
     },
     correctAnswer: expected || null,
   };

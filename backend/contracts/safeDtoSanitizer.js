@@ -157,6 +157,17 @@ function sanitizeUniversalFeedbackForClient(uf) {
             ? uf.response.workedExample.map(String)
             : [],
           reminder: uf.response.reminder || null,
+          counterExample: uf.response.counterExample
+            ? {
+                yourCalculation: String(uf.response.counterExample.yourCalculation || ""),
+                correctApplication: String(uf.response.counterExample.correctApplication || ""),
+                contrastStatement: String(uf.response.counterExample.contrastStatement || ""),
+                rule: String(uf.response.counterExample.rule || ""),
+              }
+            : null,
+          demonstratedUnderstanding: Array.isArray(uf.response.demonstratedUnderstanding)
+            ? uf.response.demonstratedUnderstanding.map(String)
+            : [],
         }
       : {},
   };
@@ -168,6 +179,10 @@ function buildAuthoritativeFeedbackDto({
   evalResult = null,
   diagResult = null,
   repairPlan = null,
+  understanding = null,
+  minimalIntervention = null,
+  multiErrorPlan = null,
+  historyContext = null,
 } = {}) {
   const isCorrect = Boolean(evalResult?.isCorrect);
   const isSupported = evalResult?.evaluationState !== "unsupported_evaluation";
@@ -188,7 +203,9 @@ function buildAuthoritativeFeedbackDto({
     diagResult?.response?.universalFeedback || diagResult?.universalFeedback || null
   );
 
-  const whatWasCorrect = Array.isArray(diagResult?.response?.whatYouDidRight)
+  const whatWasCorrect = Array.isArray(uf?.response?.demonstratedUnderstanding) && uf.response.demonstratedUnderstanding.length > 0
+    ? uf.response.demonstratedUnderstanding
+    : Array.isArray(diagResult?.response?.whatYouDidRight)
     ? diagResult.response.whatYouDidRight.map(String)
     : Array.isArray(evalResult?.sequenceAnalysis?.previousCorrectActions)
     ? evalResult.sequenceAnalysis.previousCorrectActions.map(String)
@@ -273,17 +290,92 @@ function buildAuthoritativeFeedbackDto({
         diagResult?.repair?.ruleToRemember ||
         repairPlan?.rule ||
         null,
+      counterExample: uf?.response?.counterExample || null,
+      demonstratedUnderstanding:
+        Array.isArray(understanding?.demonstratedUnderstanding) &&
+        understanding.demonstratedUnderstanding.length > 0
+          ? understanding.demonstratedUnderstanding.map((d) => ({
+              skillId: d.skillId,
+              label: d.label,
+              status: d.status,
+              confidence: d.confidence,
+            }))
+          : whatWasCorrect,
+      unprovenUnderstanding: Array.isArray(understanding?.unprovenUnderstanding)
+        ? understanding.unprovenUnderstanding.map((u) => ({
+            skillId: u.skillId,
+            label: u.label,
+            status: u.status,
+            confidence: u.confidence,
+          }))
+        : [],
       nextAction: isCorrect ? "continue" : repairSkillId ? "repair" : "practice",
+      historyContext: historyContext
+        ? {
+            state: historyContext.historyState,
+            isRecurringPattern: Boolean(historyContext.isRecurringPattern),
+            contextNote: historyContext.contextNote || null,
+          }
+        : null,
       universalFeedback: uf,
     },
     repair:
       !isCorrect && repairSkillId
         ? {
             repairSkillId,
-            interventionType: repairPlan?.interventionType || "targeted-practice",
+            retestSkillId: minimalIntervention?.retestSkillId || repairSkillId,
+            interventionType:
+              minimalIntervention?.interventionType ||
+              repairPlan?.interventionType ||
+              "targeted-practice",
+            demonstratedSkills: Array.isArray(minimalIntervention?.demonstratedSkills)
+              ? minimalIntervention.demonstratedSkills
+              : [],
+            preservedUnderstanding: Array.isArray(minimalIntervention?.preservedUnderstanding)
+              ? minimalIntervention.preservedUnderstanding
+              : [],
+            repairObjective: minimalIntervention?.repairObjective || null,
+            explanationRequired:
+              typeof minimalIntervention?.explanationRequired === "boolean"
+                ? minimalIntervention.explanationRequired
+                : true,
+            fullConceptReteaching: Boolean(minimalIntervention?.fullConceptReteaching),
+            retestRequired:
+              typeof minimalIntervention?.retestRequired === "boolean"
+                ? minimalIntervention.retestRequired
+                : true,
+            certainty: minimalIntervention?.certainty || null,
+            repairSequence: Array.isArray(multiErrorPlan?.repairSequence)
+              ? multiErrorPlan.repairSequence.map((s) => ({
+                  sequence: s.sequence,
+                  interventionType: s.interventionType,
+                  repairSkillId: s.repairSkillId,
+                  retestSkillId: s.retestSkillId,
+                  repairObjective: s.repairObjective,
+                  status: s.status,
+                }))
+              : [],
             ruleToRemember: diagResult?.repair?.ruleToRemember || repairPlan?.rule || null,
             explanation: diagResult?.repair?.explanation || repairPlan?.whatWentWrong || null,
             steps: correctionSteps,
+          }
+        : minimalIntervention
+        ? {
+            repairSkillId: minimalIntervention.repairSkillId || null,
+            retestSkillId: minimalIntervention.retestSkillId || null,
+            interventionType: minimalIntervention.interventionType,
+            demonstratedSkills: Array.isArray(minimalIntervention.demonstratedSkills)
+              ? minimalIntervention.demonstratedSkills
+              : [],
+            preservedUnderstanding: Array.isArray(minimalIntervention.preservedUnderstanding)
+              ? minimalIntervention.preservedUnderstanding
+              : [],
+            repairObjective: minimalIntervention.repairObjective || null,
+            explanationRequired: Boolean(minimalIntervention.explanationRequired),
+            fullConceptReteaching: Boolean(minimalIntervention.fullConceptReteaching),
+            retestRequired: Boolean(minimalIntervention.retestRequired),
+            certainty: minimalIntervention.certainty || null,
+            steps: [],
           }
         : null,
   };

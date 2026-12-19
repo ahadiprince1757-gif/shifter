@@ -337,6 +337,32 @@ export class DiagnosticEngine {
       result.whatYouDid = winnerStrategy.whatYouDid;
     }
 
+    // Preserve all validated candidate findings (internal backend-only) so
+    // multiErrorEngine sees the complete pre-arbitration finding set while
+    // keeping `result` as the authoritative primary LearningDiagnosis.
+    result.candidateFindings = candidates.map((c, idx) => ({
+      findingId: `cand_${String(idx + 1).padStart(3, "0")}`,
+      level: c.level,
+      category: c.category,
+      errorType: c.brokenAt || c.category || "diagnosed_error",
+      skillId: smallestSkill,
+      certainty:
+        c.evidenceStrength === EVIDENCE_STRENGTH.INFERRED
+          ? "PROBABLE"
+          : "CONFIRMED",
+      evidenceStrength: c.evidenceStrength,
+      evidenceLocation: c.stepAnalysis?.whereYourWorkingBrokeDown?.stepIndex
+        ? `step_${c.stepAnalysis.whereYourWorkingBrokeDown.stepIndex}`
+        : c.level === 1 && evaluation?.firstInvalidActionIndex >= 0
+        ? `step_${evaluation.firstInvalidActionIndex + 1}`
+        : c.level === 3
+        ? "omission"
+        : "whole_response",
+      evidenceReferences: Array.isArray(c.evidenceIds) ? [...c.evidenceIds] : [],
+      explanation: c.explanation || null,
+      isPrimaryWinner: idx === 0,
+    }));
+
     return result;
   }
 

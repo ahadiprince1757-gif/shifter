@@ -271,6 +271,53 @@ async function evaluateAuthoritativeAttempt({
       diagResult = null;
     }
 
+    let historyRecords = Array.isArray(body.history_records) ? body.history_records : [];
+    const targetSkillId = diagResult?.skill?.id || diagResult?.diagnosedSkillId || question?.skillId || null;
+    if (supabase && userId && targetSkillId && historyRecords.length === 0) {
+      try {
+        const { data: histRows } = await supabase
+          .from("user_mistakes")
+          .select("user_id, skill_id, diagnosis_category, diagnosis, status, last_submission_id, last_diagnosed_at")
+          .eq("user_id", userId)
+          .eq("skill_id", targetSkillId)
+          .limit(20);
+        if (Array.isArray(histRows)) historyRecords = histRows;
+      } catch {
+        historyRecords = [];
+      }
+    }
+
+    let understanding = null;
+    let minimalIntervention = null;
+    let multiErrorPlan = null;
+    let historyContext = null;
+    try {
+      const planOut = await backendIntelligence.buildUnderstandingAndMinimalIntervention({
+        diagnosis: diagResult,
+        evaluation: evalResult,
+        evidence: diagResult?.evidence || null,
+        repairPlan,
+        question: {
+          ...question,
+          subject: question.subject || parsed.sid || "general",
+        },
+        studentAnswer: userAnswer,
+        userWork,
+        userId,
+        submissionId,
+        historyRecords,
+      });
+      understanding = planOut.understanding;
+      minimalIntervention = planOut.minimalIntervention;
+      multiErrorPlan = planOut.multiErrorPlan;
+      historyContext = planOut.historyContext;
+    } catch {
+      understanding = null;
+      minimalIntervention = null;
+      multiErrorPlan = null;
+      historyContext = null;
+    }
+
     safeDiagnosis = diagResult
       ? sanitizeLearningDiagnosisForClient(diagResult, authorityStatus)
       : null;
@@ -280,6 +327,10 @@ async function evaluateAuthoritativeAttempt({
       evalResult,
       diagResult,
       repairPlan,
+      understanding,
+      minimalIntervention,
+      multiErrorPlan,
+      historyContext,
     });
   } else {
     feedbackDto = buildAuthoritativeFeedbackDto({
@@ -292,6 +343,19 @@ async function evaluateAuthoritativeAttempt({
       },
       diagResult: null,
       repairPlan: null,
+      understanding: null,
+      minimalIntervention: {
+        interventionType: "unsupported_no_repair",
+        repairSkillId: null,
+        retestSkillId: null,
+        demonstratedSkills: [],
+        preservedUnderstanding: [],
+        repairObjective: "Evaluation is not supported for this response format.",
+        explanationRequired: false,
+        fullConceptReteaching: false,
+        retestRequired: false,
+        certainty: "unsupported",
+      },
     });
   }
 

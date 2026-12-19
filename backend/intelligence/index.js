@@ -33,14 +33,28 @@ async function loadModules() {
       import(toUrl("domain/evaluation/index.js")),
       import(toUrl("diagnostics/evidence/universalEvidenceExtractor.js")),
       import(toUrl("diagnostics/response/responseSynthesizer.js")),
+      import(toUrl("diagnostics/response/understandingPreservation.js")),
+      import(toUrl("diagnostics/response/minimalInterventionPlanner.js")),
+      import(toUrl("diagnostics/response/multiErrorEngine.js")),
+      import(toUrl("diagnostics/response/learnerHistoryContext.js")),
+      import(toUrl("diagnostics/response/communicationTemplates.js")),
       import(toUrl("utils/repairInterventionSelector.js")),
       import(toUrl("domain/contracts/RepairVerificationContract.js")),
-    ]).then(([diagMod, evalMod, evMod, respMod, repairMod, verMod]) => ({
+    ]).then(([diagMod, evalMod, evMod, respMod, undMod, minIntMod, multiMod, histMod, commMod, repairMod, verMod]) => ({
       DiagnosticEngine: diagMod.DiagnosticEngine,
       canonicalEngine: new diagMod.DiagnosticEngine(),
       universalEvaluationCoordinator: evalMod.universalEvaluationCoordinator,
       buildEvidenceBundle: evMod.buildEvidenceBundle,
       synthesizeHumanResponse: respMod.synthesizeHumanResponse,
+      buildUnderstandingProfile: undMod.buildUnderstandingProfile,
+      planMinimalIntervention: minIntMod.planMinimalIntervention,
+      prioritizeAndSequenceRepairs: multiMod.prioritizeAndSequenceRepairs,
+      multiErrorEngine: multiMod,
+      analyzeLearnerHistory: histMod.analyzeLearnerHistory,
+      HISTORY_STATES: histMod.HISTORY_STATES,
+      selectControlledAssessmentStatement: commMod.selectControlledAssessmentStatement,
+      selectControlledVariant: commMod.selectControlledVariant,
+      APPROVED_TEMPLATE_FAMILIES: commMod.APPROVED_TEMPLATE_FAMILIES,
       createRepairPlan: repairMod.createRepairPlan,
       createRepairVerification: verMod.createRepairVerification,
     }));
@@ -128,6 +142,72 @@ async function verifyIndependentRetest({
   };
 }
 
+async function buildUnderstandingAndMinimalIntervention({
+  diagnosis = null,
+  evaluation = null,
+  evidence = null,
+  repairPlan = null,
+  question = {},
+  studentAnswer = "",
+  userWork = "",
+  userId = null,
+  submissionId = null,
+  historyRecords = [],
+} = {}) {
+  const {
+    buildUnderstandingProfile,
+    planMinimalIntervention,
+    prioritizeAndSequenceRepairs,
+    analyzeLearnerHistory,
+  } = await loadModules();
+  const understanding = buildUnderstandingProfile({
+    diagnosis,
+    evaluation,
+    evidence,
+    question,
+    studentAnswer,
+    userWork,
+  });
+  const minimalIntervention = planMinimalIntervention({
+    diagnosis,
+    evaluation,
+    understanding,
+    repairPlan,
+    question,
+  });
+  const multiErrorPlan = prioritizeAndSequenceRepairs({
+    diagnosis,
+    evaluation,
+    evidence,
+    understanding,
+    repairPlan,
+    question,
+  });
+  const historyContext = analyzeLearnerHistory({
+    userId,
+    currentSubmissionId: submissionId,
+    skillId:
+      diagnosis?.skill?.id ||
+      diagnosis?.diagnosedSkillId ||
+      question?.skillId ||
+      null,
+    errorType:
+      multiErrorPlan?.primaryIntervention?.errorType ||
+      diagnosis?.diagnosis?.brokenAt ||
+      diagnosis?.diagnosis?.category ||
+      null,
+    currentCertainty:
+      diagnosis?.state === "DIAGNOSED"
+        ? "CONFIRMED"
+        : diagnosis?.state === "PROBABLE"
+        ? "PROBABLE"
+        : "INCONCLUSIVE",
+    isCorrect: Boolean(evaluation?.isCorrect),
+    historyRecords,
+  });
+  return { understanding, minimalIntervention, multiErrorPlan, historyContext };
+}
+
 module.exports = {
   loadModules,
   evaluateSubmission,
@@ -136,6 +216,7 @@ module.exports = {
   generateFeedback,
   createRepairPlan,
   verifyIndependentRetest,
+  buildUnderstandingAndMinimalIntervention,
   sanitizeClientEvaluationRequest,
   sanitizeEvaluationResultForClient,
   sanitizeLearningDiagnosisForClient,
