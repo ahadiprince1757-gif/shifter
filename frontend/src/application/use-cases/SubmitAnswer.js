@@ -23,7 +23,22 @@ import {
   evaluateOfflineProvisional,
   OFFLINE_EVALUATION_STATES,
 } from "../../domain/evaluation/offlineProvisionalEvaluator.js";
-import { getActiveSession } from "../../supabase.js";
+import { supabase, getActiveSession } from "../../supabase.js";
+
+const AUTHORITY_TIMEOUT_MS = 15_000;
+
+export const FAILURE_KINDS = Object.freeze({
+  OFFLINE: "offline",
+  AUTH_ERROR: "auth_error",
+  PERMISSION_DENIED: "permission_denied",
+  SUBMISSION_REJECTED: "submission_rejected",
+  SUBMISSION_CONFLICT: "submission_conflict",
+  RATE_LIMITED: "rate_limited",
+  BACKEND_ERROR: "backend_error",
+  REQUEST_TIMEOUT: "request_timeout",
+  INVALID_SERVER_RESPONSE: "invalid_server_response",
+  NETWORK_UNREACHABLE: "network_unreachable",
+});
 
 function resolveApiBase() {
   const env = typeof import.meta !== "undefined" && import.meta.env ? import.meta.env : {};
@@ -43,8 +58,92 @@ function isNetworkOnline() {
   return navigator.onLine !== false;
 }
 
-function isRejectionStatus(status) {
-  return status === 400 || status === 401 || status === 403 || status === 409 || status === 422;
+export function classifyHttpFailure(status) {
+  switch (status) {
+    case 400:
+    case 422:
+      return {
+        failureKind: FAILURE_KINDS.SUBMISSION_REJECTED,
+        authorityStatus: "authority_rejected",
+        rejected: true,
+      };
+    case 401:
+      return {
+        failureKind: FAILURE_KINDS.AUTH_ERROR,
+        authorityStatus: "auth_required",
+        rejected: true,
+      };
+    case 403:
+      return {
+        failureKind: FAILURE_KINDS.PERMISSION_DENIED,
+        authorityStatus: "authority_rejected",
+        rejected: true,
+      };
+    case 409:
+      return {
+        failureKind: FAILURE_KINDS.SUBMISSION_CONFLICT,
+        authorityStatus: "authority_rejected",
+        rejected: true,
+      };
+    case 429:
+      return {
+        failureKind: FAILURE_KINDS.RATE_LIMITED,
+        authorityStatus: "rate_limited",
+        rejected: false,
+      };
+    case 404:
+    case 500:
+    case 502:
+    case 503:
+    case 504:
+    default:
+      return {
+        failureKind: FAILURE_KINDS.BACKEND_ERROR,
+        authorityStatus: "backend_error",
+        rejected: false,
+      };
+  }
+}
+
+function getFailureUserCopy(failureKind, fallbackMessage = "") {
+  switch (failureKind) {
+    case FAILURE_KINDS.AUTH_ERROR:
+      return {
+        message: "Sign-in required to verify your answer.",
+        explanation: "Your session has expired or is missing. Please sign in again and retry.",
+      };
+    case FAILURE_KINDS.PERMISSION_DENIED:
+      return {
+        message: "Submission not permitted.",
+        explanation: fallbackMessage || "Your account does not currently have permission to submit.",
+      };
+    case FAILURE_KINDS.RATE_LIMITED:
+      return {
+        message: "Too many submissions in a short time.",
+        explanation: "Please wait a moment before retrying your submission.",
+      };
+    case FAILURE_KINDS.REQUEST_TIMEOUT:
+      return {
+        message: "The server took too long to respond.",
+        explanation: "Your answer was saved locally. Please retry in a moment.",
+      };
+    case FAILURE_KINDS.INVALID_SERVER_RESPONSE:
+      return {
+        message: "Received an unexpected response from the server.",
+        explanation: "Your answer was saved locally, but the server response could not be verified. Please retry.",
+      };
+    case FAILURE_KINDS.NETWORK_UNREACHABLE:
+      return {
+        message: "Unable to reach the verification server.",
+        explanation: "Your device appears online, but the server could not be reached. Please retry.",
+      };
+    case FAILURE_KINDS.BACKEND_ERROR:
+    default:
+      return {
+        message: "Verification service is temporarily unavailable.",
+        explanation: "The server encountered an error while checking your answer. Your work is saved locally—please retry.",
+      };
+  }
 }
 
 function mapOfflineStateToFeedback(provisional, question, answer, work, submissionId) {
@@ -66,6 +165,7 @@ function mapOfflineStateToFeedback(provisional, question, answer, work, submissi
   return {
     submissionId,
     authorityStatus: "provisional",
+    failureKind: FAILURE_KINDS.OFFLINE,
     evaluationState: isUnsupported ? "unsupported_offline_evaluation" : "provisional_evaluated",
     isCorrect,
     diagnosis: {
@@ -96,11 +196,52 @@ export class SubmitAnswerUseCase {
   constructor(
     attemptRepository = attemptRepo,
     mistakeRepository = mistakeRepo,
-    authorityTransport = null
+    authorityTransport = null,
+    sessionResolver = null
   ) {
     this.attemptRepo = attemptRepository;
     this.mistakeRepo = mistakeRepository;
     this.authorityTransport = authorityTransport;
+    this.sessionResolver = sessionResolver;
+  }
+
+  async _resolveAccessToken() {
+    if (typeof this.sessionResolver === "function") {
+      const resolved = await this.sessionResolver();
+      if (resolved?.access_token) return resolved.access_token;
+    } else {
+      const cached = getActiveSession();
+      if (cached?.access_token) return cached.access_token;
+
+      if (typeof supabase?.auth?.getSession === "function") {
+        try {
+          const { data, error } = await supabase.auth.getSession();
+          if (!error && data?.session?.access_token) {
+            return data.session.access_token;
+          }
+        } catch {
+          // Fall through to auth_required
+        }
+      }
+
+      if (typeof supabase?.auth?.refreshSession === "function") {
+        try {
+          const { data, error } = await supabase.auth.refreshSession();
+          if (!error && data?.session?.access_token) {
+            return data.session.access_token;
+          }
+        } catch {
+          // Fall through to auth_required
+        }
+      }
+    }
+
+    const err = new Error("NO_ACTIVE_SESSION");
+    err.code = "AUTH_REQUIRED";
+    err.failureKind = FAILURE_KINDS.AUTH_ERROR;
+    err.authorityStatus = "auth_required";
+    err.isNetworkError = false;
+    throw err;
   }
 
   async _callAuthorityAttempt(payload) {
@@ -110,35 +251,100 @@ export class SubmitAnswerUseCase {
 
     if (!isNetworkOnline() || typeof fetch !== "function") {
       const err = new Error("OFFLINE_UNAVAILABLE");
+      err.code = "OFFLINE_UNAVAILABLE";
+      err.failureKind = FAILURE_KINDS.OFFLINE;
+      err.authorityStatus = "provisional";
       err.isNetworkError = true;
       throw err;
     }
 
-    const session = getActiveSession();
-    if (!session?.access_token) {
-      const err = new Error("NO_ACTIVE_SESSION");
-      err.isNetworkError = true;
-      throw err;
-    }
-
+    const accessToken = await this._resolveAccessToken();
     const apiBase = resolveApiBase();
-    const response = await fetch(`${apiBase}/authority/attempt`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.access_token}`,
-      },
-      body: JSON.stringify(payload),
-    });
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    let timedOut = false;
+    const timeoutId = controller
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, AUTHORITY_TIMEOUT_MS)
+      : null;
 
-    const body = await response.json().catch(() => ({}));
+    let response;
+    try {
+      response = await fetch(`${apiBase}/authority/attempt`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify(payload),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    } catch (fetchErr) {
+      if (timedOut) {
+        const err = new Error("Authority request timed out.");
+        err.code = "REQUEST_TIMEOUT";
+        err.failureKind = FAILURE_KINDS.REQUEST_TIMEOUT;
+        err.authorityStatus = "request_timeout";
+        throw err;
+      }
+      if (fetchErr?.name === "AbortError") {
+        const err = new Error("Authority request was aborted.");
+        err.code = "REQUEST_ABORTED";
+        err.failureKind = FAILURE_KINDS.BACKEND_ERROR;
+        err.authorityStatus = "authority_unavailable";
+        throw err;
+      }
+      const offlineNow = !isNetworkOnline();
+      const err = new Error(fetchErr?.message || "Network request failed.");
+      err.code = offlineNow ? "OFFLINE_UNAVAILABLE" : "NETWORK_UNREACHABLE";
+      err.failureKind = offlineNow ? FAILURE_KINDS.OFFLINE : FAILURE_KINDS.NETWORK_UNREACHABLE;
+      err.authorityStatus = offlineNow ? "provisional" : "network_unreachable";
+      err.isNetworkError = true;
+      throw err;
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    }
+
     if (!response.ok) {
-      const err = new Error(body?.error || `HTTP ${response.status}`);
+      const errorBody = await response.json().catch(() => ({}));
+      const classified = classifyHttpFailure(response.status);
+      const err = new Error(errorBody?.error || `HTTP ${response.status}`);
       err.status = response.status;
-      err.code = body?.code || "AUTHORITY_ATTEMPT_REJECTED";
-      err.rejected = isRejectionStatus(response.status);
+      err.code = errorBody?.code || (response.status === 401 ? "UNAUTHORIZED" : "AUTHORITY_ATTEMPT_REJECTED");
+      err.failureKind = classified.failureKind;
+      err.authorityStatus = classified.authorityStatus;
+      err.rejected = classified.rejected;
       throw err;
     }
+
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      const err = new Error("Authority server returned invalid JSON.");
+      err.code = "INVALID_SERVER_RESPONSE";
+      err.failureKind = FAILURE_KINDS.INVALID_SERVER_RESPONSE;
+      err.authorityStatus = "invalid_server_response";
+      throw err;
+    }
+
+    const isValidAuthorityResponse =
+      body &&
+      typeof body === "object" &&
+      typeof body.server_is_correct === "boolean" &&
+      body.feedbackDto &&
+      typeof body.feedbackDto === "object" &&
+      typeof body.feedbackDto.isCorrect === "boolean";
+
+    if (!isValidAuthorityResponse) {
+      const err = new Error("Authority server returned an incomplete or malformed response.");
+      err.code = "INVALID_SERVER_RESPONSE";
+      err.failureKind = FAILURE_KINDS.INVALID_SERVER_RESPONSE;
+      err.authorityStatus = "invalid_server_response";
+      throw err;
+    }
+
     return body;
   }
 
@@ -209,51 +415,103 @@ export class SubmitAnswerUseCase {
     };
 
     let authorityResponse = null;
-    let authorityRejected = false;
-    let rejectionError = null;
+    let authorityFailure = null;
     let isProvisional = false;
 
     try {
       authorityResponse = await this._callAuthorityAttempt(authorityPayload);
     } catch (err) {
-      if (err?.rejected || isRejectionStatus(err?.status)) {
-        authorityRejected = true;
-        rejectionError = {
-          code: err?.code || "AUTHORITY_REJECTED",
-          message: err?.message || "Submission was rejected by the server.",
-          status: err?.status || 400,
+      const classifiedFromStatus =
+        typeof err?.status === "number" ? classifyHttpFailure(err.status) : null;
+      const failureKind =
+        err?.failureKind ||
+        classifiedFromStatus?.failureKind ||
+        (err?.rejected
+          ? FAILURE_KINDS.SUBMISSION_REJECTED
+          : !isNetworkOnline() || (err?.isNetworkError && err?.message === "NETWORK_DOWN")
+          ? FAILURE_KINDS.OFFLINE
+          : err?.isNetworkError
+          ? FAILURE_KINDS.NETWORK_UNREACHABLE
+          : FAILURE_KINDS.BACKEND_ERROR);
+
+      if (failureKind === FAILURE_KINDS.OFFLINE) {
+        isProvisional = true;
+      } else {
+        const resolvedAuthStatus =
+          err?.authorityStatus ||
+          classifiedFromStatus?.authorityStatus ||
+          (failureKind === FAILURE_KINDS.AUTH_ERROR
+            ? "auth_required"
+            : failureKind === FAILURE_KINDS.RATE_LIMITED
+            ? "rate_limited"
+            : failureKind === FAILURE_KINDS.REQUEST_TIMEOUT
+            ? "request_timeout"
+            : failureKind === FAILURE_KINDS.INVALID_SERVER_RESPONSE
+            ? "invalid_server_response"
+            : failureKind === FAILURE_KINDS.NETWORK_UNREACHABLE
+            ? "network_unreachable"
+            : err?.rejected
+            ? "authority_rejected"
+            : "backend_error");
+
+        authorityFailure = {
+          failureKind,
+          authorityStatus: resolvedAuthStatus,
+          rejected: Boolean(err?.rejected || classifiedFromStatus?.rejected),
+          code: err?.code || "AUTHORITY_UNAVAILABLE",
+          message: err?.message || "Verification request failed.",
+          status: err?.status ?? null,
         };
         await this.attemptRepo.markAttemptFailed(submission.submissionId, err).catch(() => {});
-      } else {
-        isProvisional = true;
       }
     }
 
-    if (authorityRejected) {
+    if (authorityFailure) {
+      const isAuthFailure = authorityFailure.failureKind === FAILURE_KINDS.AUTH_ERROR;
+      const isRejected = authorityFailure.rejected && !isAuthFailure;
+      const copy = isRejected
+        ? {
+            message: authorityFailure.message,
+            explanation: "This submission could not be accepted by the server.",
+          }
+        : getFailureUserCopy(authorityFailure.failureKind, authorityFailure.message);
+      const evaluationState = isAuthFailure
+        ? "authentication_required"
+        : isRejected
+        ? "authority_rejected"
+        : "authority_unavailable";
+
       return {
         submissionId: submission.submissionId,
         isCorrect: false,
-        grade: "rejected",
-        authorityStatus: "authority_rejected",
-        authorityRejected: true,
-        rejectionError,
-        evaluationState: "authority_rejected",
+        grade: isRejected ? "rejected" : "unverified",
+        authorityStatus: authorityFailure.authorityStatus,
+        failureKind: authorityFailure.failureKind,
+        authorityRejected: authorityFailure.rejected,
+        pendingAuthority: false,
+        rejectionError: {
+          code: authorityFailure.code,
+          message: authorityFailure.message,
+          status: authorityFailure.status,
+        },
+        evaluationState,
         studentAnswer: answer,
         userAnswer: answer,
         userWork: work,
         confidence,
         feedbackDto: {
           submissionId: submission.submissionId,
-          authorityStatus: "authority_rejected",
-          evaluationState: "authority_rejected",
+          authorityStatus: authorityFailure.authorityStatus,
+          failureKind: authorityFailure.failureKind,
+          evaluationState,
           isCorrect: false,
-          diagnosis: { status: "authority_rejected", diagnosedSkillId: null, error: null },
+          diagnosis: { status: evaluationState, diagnosedSkillId: null, error: null },
           feedback: {
-            message: rejectionError.message,
-            explanation: "This submission could not be accepted by the server.",
+            message: copy.message,
+            explanation: copy.explanation,
             correction: [],
             reminder: null,
-            nextAction: "retry",
+            nextAction: isAuthFailure ? "sign_in" : "retry",
           },
           repair: null,
         },
@@ -482,6 +740,7 @@ export class SubmitAnswerUseCase {
       grade: evaluation.grade,
       evaluationState: evaluation.evaluationState,
       authorityStatus: isProvisional ? "provisional" : "authoritative",
+      failureKind: isProvisional ? FAILURE_KINDS.OFFLINE : null,
       authority_status: authorityStatus,
       pendingAuthority: isProvisional,
       submissionId: submission.submissionId,

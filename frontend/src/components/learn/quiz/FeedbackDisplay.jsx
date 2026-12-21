@@ -727,6 +727,7 @@ function FeedbackDisplay({
         diagnosis={teacherDiagnosis}
         feedbackDto={feedback?.feedbackDto || null}
         authorityStatus={feedback?.authorityStatus || null}
+        failureKind={feedback?.failureKind || feedback?.feedbackDto?.failureKind || null}
         rawAnswer={rawAnswer}
         steps={steps}
         why={why}

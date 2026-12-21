@@ -152,6 +152,23 @@ async function main() {
   assert.strictEqual(ciF.corrections[0].how.steps.length, 4);
   assertNoForbiddenKeys(exF.feedbackDto);
 
+  // Example G: Partially correct response -> preserves valid steps, corrects broken step, completes method
+  const exG = await runAttempt({
+    id: "ex_g_partial",
+    subject: "physics",
+    topic: "kinematics",
+    skillId: "phys-kinematics-speed",
+    q: "A body travels 120 metres in 10 seconds. Calculate speed.",
+    ans: "12 m/s",
+    answer: "1200 m/s",
+    work: "Formula: speed = distance / time\nSubstitution: speed = 120 / 10\nCalculation: speed = 1200 m/s",
+  });
+  const ciG = exG.feedbackDto.feedback.correctiveInstruction;
+  assert.strictEqual(ciG.status, "available");
+  assert.ok(ciG.corrections[0].preservedUnderstanding.length > 0, "Valid steps/formula must be preserved");
+  assert.strictEqual(ciG.corrections[0].how.finalAnswer.value, 12);
+  assertNoForbiddenKeys(exG.feedbackDto);
+
   // Example H: Insufficient evidence / bare wrong answer -> insufficient_evidence, no fabricated correction
   const exH = await runAttempt({
     id: "ex_h_bare",

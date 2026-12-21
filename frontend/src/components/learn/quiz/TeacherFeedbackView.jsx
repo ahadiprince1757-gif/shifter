@@ -30,6 +30,7 @@ export default function TeacherFeedbackView({
   diagnosis,
   feedbackDto: propFeedbackDto = null,
   authorityStatus: propAuthorityStatus = null,
+  failureKind: propFailureKind = null,
   rawAnswer = "",
   steps = [],
   why = "",
@@ -49,10 +50,32 @@ export default function TeacherFeedbackView({
     diagnosis?.authorityStatus ||
     feedbackDto?.authorityStatus ||
     null;
+  const failureKind =
+    propFailureKind ||
+    feedbackDto?.failureKind ||
+    diagnosis?.failureKind ||
+    null;
   const evaluationState =
     diagnosis?.evaluationState ||
     feedbackDto?.evaluationState ||
     null;
+
+  if (
+    authorityStatus === "auth_required" ||
+    failureKind === "auth_error" ||
+    evaluationState === "authentication_required"
+  ) {
+    return (
+      <div className="feedback-document-root" aria-label="Authentication Required">
+        <div className="type-h3" style={{ color: "var(--state-warning, #d97706)", marginBottom: "var(--space-2)" }}>
+          {feedbackDto?.feedback?.message || "Sign-in required to verify your answer."}
+        </div>
+        <p className="type-body" style={{ color: "var(--text-primary)" }}>
+          {feedbackDto?.feedback?.explanation || "Your session has expired or is missing. Please sign in again and retry."}
+        </p>
+      </div>
+    );
+  }
 
   if (authorityStatus === "authority_rejected") {
     return (
@@ -61,13 +84,65 @@ export default function TeacherFeedbackView({
           Submission could not be verified
         </div>
         <p className="type-body" style={{ color: "var(--text-primary)" }}>
-          {feedbackDto?.feedback?.message || "The server rejected this submission. Please check your connection or sign in again and retry."}
+          {feedbackDto?.feedback?.message || "The server rejected this submission. Please check your submission and retry."}
+        </p>
+        {feedbackDto?.feedback?.explanation && (
+          <p className="type-body" style={{ color: "var(--text-secondary)", fontSize: "13px", marginTop: "var(--space-1)" }}>
+            {feedbackDto.feedback.explanation}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  if (
+    evaluationState === "authority_unavailable" ||
+    failureKind === "backend_error" ||
+    failureKind === "request_timeout" ||
+    failureKind === "rate_limited" ||
+    failureKind === "invalid_server_response" ||
+    failureKind === "network_unreachable"
+  ) {
+    const defaultByKind = {
+      backend_error: {
+        title: "Verification service is temporarily unavailable.",
+        body: "The server encountered an error while checking your answer. Your work is saved locally—please retry.",
+      },
+      request_timeout: {
+        title: "The server took too long to respond.",
+        body: "Your answer was saved locally. Please retry in a moment.",
+      },
+      rate_limited: {
+        title: "Too many submissions in a short time.",
+        body: "Please wait a moment before retrying your submission.",
+      },
+      invalid_server_response: {
+        title: "Received an unexpected response from the server.",
+        body: "Your answer was saved locally, but the server response could not be verified. Please retry.",
+      },
+      network_unreachable: {
+        title: "Unable to reach the verification server.",
+        body: "Your device appears online, but the server could not be reached. Please retry.",
+      },
+    };
+    const fallbackCopy = defaultByKind[failureKind] || defaultByKind.backend_error;
+    return (
+      <div className="feedback-document-root" aria-label="Verification Unavailable">
+        <div className="type-h3" style={{ color: "var(--state-warning, #d97706)", marginBottom: "var(--space-2)" }}>
+          {feedbackDto?.feedback?.message || fallbackCopy.title}
+        </div>
+        <p className="type-body" style={{ color: "var(--text-primary)" }}>
+          {feedbackDto?.feedback?.explanation || fallbackCopy.body}
         </p>
       </div>
     );
   }
 
-  if (authorityStatus === "provisional" || evaluationState === "unsupported_offline_evaluation") {
+  if (
+    failureKind === "offline" ||
+    (authorityStatus === "provisional" && !failureKind) ||
+    evaluationState === "unsupported_offline_evaluation"
+  ) {
     const provMsg = feedbackDto?.feedback?.message || diagnosis?.response?.whatYouDid || "Saved offline for authoritative review.";
     const provExplain = feedbackDto?.feedback?.explanation || diagnosis?.response?.whyYourThinkingBroke || null;
     return (

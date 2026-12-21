@@ -269,7 +269,12 @@ describe("Phase 1: Universal Learner Evidence Model", () => {
         return { saved: true };
       },
     };
-    const useCase = new SubmitAnswerUseCase(repo, mistakeRepoMock);
+    const useCase = new SubmitAnswerUseCase(repo, mistakeRepoMock, async () => {
+      const err = new Error("OFFLINE_UNAVAILABLE");
+      err.failureKind = "offline";
+      err.isNetworkError = true;
+      throw err;
+    });
 
     const res = await useCase.execute({
       submissionId: "sub_e2e_1",
